@@ -20,9 +20,10 @@
 
 import argparse
 import sys
+import tempfile
 from pathlib import Path
 
-from codegen import CompileError, compile_c, generate_c
+from codegen import CodegenError, CompileError, compile_c, generate_c
 from lexer.errors import TokenizationError
 from lexer.lexer import lexer
 from parser import ParseError, format_ast, parse
@@ -40,6 +41,12 @@ def format_tokens(tokens) -> str:
     lines.append(f"{token.line:5}:{token.column:<3} "
                  f"{token.type.name:<20} {token.value!r}")
   return "\n".join(lines)
+
+
+def translate_to_c(input_file: Path, copybook_dirs: list[str]) -> str:
+  # Pipeline completo: COBOL -> C
+  tokens = lexer(read_file(input_file), input_file, copybook_dirs)
+  return generate_c(analyze(parse(tokens)))
 
 
 def write_output(text: str, output_file: Path | None) -> None:
@@ -61,7 +68,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
                                "executable (default: program name)")
   arg_parser.add_argument("-l", "--link", action="append", default=[],
                           help="extra C source to link (e.g. a stub for an "
-                               "external CALL target); can repeat")
+                               "external CALL target, or a .cbl subprogram "
+                               "that is translated first); can repeat")
   arg_parser.add_argument("-I", "--copybook-dir", action="append",
                           default=[], help="extra copybook directory")
   stage = arg_parser.add_mutually_exclusive_group()
@@ -109,7 +117,17 @@ def main(argv: list[str] | None = None) -> int:
       return 0
 
     executable = output_file or Path(input_file.stem.lower())
-    compile_c(c_source, executable, [Path(p) for p in args.link])
+    with tempfile.TemporaryDirectory() as directory:
+      extra_sources = []
+      for link in args.link:
+        path = Path(link).expanduser()
+        if path.suffix.lower() == ".cbl":
+          c_path = Path(directory) / f"{path.stem}.c"
+          c_path.write_text(translate_to_c(path, args.copybook_dir),
+                            encoding="utf-8")
+          path = c_path
+        extra_sources.append(path)
+      compile_c(c_source, executable, extra_sources)
     print(f"Executável gerado: {executable}", file=sys.stderr)
     return 0
   except TokenizationError as error:
@@ -118,6 +136,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"{input_file}: erro sintático: {error}", file=sys.stderr)
   except SemanticError as error:
     print(f"{input_file}: erro semântico: {error}", file=sys.stderr)
+  except CodegenError as error:
+    print(f"{input_file}: erro de geração: {error}", file=sys.stderr)
   except NotImplementedError as error:
     print(f"{input_file}: {error}", file=sys.stderr)
   except CompileError as error:

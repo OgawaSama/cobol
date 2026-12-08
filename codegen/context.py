@@ -40,6 +40,15 @@ class Context:
     self.lines: list[str] = []
     self.level = 0
     self.literals: dict[str, str] = {}   # texto -> nome C (L_<n>)
+    # Preenchidos por program.py antes de emitir cada função
+    self.section: ast.Section | None = None
+    self.is_subprogram = bool(annotated.using)
+    self.temp_counter = 0
+
+  def temp(self, prefix: str) -> str:
+    # Nome C único para variáveis locais geradas (ex.: laço TIMES)
+    self.temp_counter += 1
+    return f"{prefix}{self.temp_counter}"
 
   # --- saída ----------------------------------------------------------
 
@@ -55,7 +64,8 @@ class Context:
       yield
     finally:
       self.level -= 1
-      self.emit(footer)
+      if footer:
+        self.emit(footer)
 
   def text(self) -> str:
     return "\n".join(self.lines) + "\n"
