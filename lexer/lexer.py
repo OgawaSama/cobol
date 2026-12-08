@@ -69,7 +69,7 @@ def scan_line(source_line: SourceLine) -> list[Token]:
         expecting_pic = True
         continue
       body = PIC_BODY.match(text, pos).group(0)
-      # O ponto final da sentença não faz parte da máscara
+      # O ponto final não faz parte da máscara
       if body.endswith("."):
         body = body[:-1]
       tokens.append(make(TokenType.PIC_STRING, body.upper()))

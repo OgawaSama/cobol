@@ -1,8 +1,11 @@
 # Compilador de COBOL para C.
 #
-# Por enquanto faz a análise léxica e sintática:
-#   python cobol.py -i programa.cbl --tokens   # lista de tokens
-#   python cobol.py -i programa.cbl --ast      # árvore sintática
+# Etapas (cada flag para a execução depois da etapa indicada):
+#   python cobol.py -i programa.cbl --tokens    # lista de tokens
+#   python cobol.py -i programa.cbl --ast       # árvore sintática
+#   python cobol.py -i programa.cbl --symbols   # símbolos e layout
+#   python cobol.py -i programa.cbl --c         # C gerado (-o arquivo.c)
+#   python cobol.py -i programa.cbl -o programa # executável (usa o gcc)
 #
 # REGRAS DE PROJETO:
 # TAB -> 2 espaços
@@ -19,9 +22,11 @@ import argparse
 import sys
 from pathlib import Path
 
+from codegen import CompileError, compile_c, generate_c
 from lexer.errors import TokenizationError
 from lexer.lexer import lexer
 from parser import ParseError, format_ast, parse
+from semantics import SemanticError, analyze, format_symbols
 
 
 def read_file(input_file: Path) -> str:
@@ -51,7 +56,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
   arg_parser.add_argument("-i", "--input", default="input.cbl",
                           help="COBOL input file (default: input.cbl)")
   arg_parser.add_argument("-o", "--output",
-                          help="output file (default: stdout)")
+                          help="output file: dump for --tokens/--ast/"
+                               "--symbols, C file for --c, otherwise the "
+                               "executable (default: program name)")
+  arg_parser.add_argument("-l", "--link", action="append", default=[],
+                          help="extra C source to link (e.g. a stub for an "
+                               "external CALL target); can repeat")
   arg_parser.add_argument("-I", "--copybook-dir", action="append",
                           default=[], help="extra copybook directory")
   stage = arg_parser.add_mutually_exclusive_group()
@@ -59,6 +69,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
                      help="stop after the lexer and print the tokens")
   stage.add_argument("--ast", action="store_true",
                      help="stop after the parser and print the AST")
+  stage.add_argument("--symbols", action="store_true",
+                     help="stop after semantic analysis and print symbols")
+  stage.add_argument("--c", action="store_true", dest="emit_c",
+                     help="stop after code generation and print the C")
   return arg_parser
 
 
@@ -80,13 +94,34 @@ def main(argv: list[str] | None = None) -> int:
       return 0
 
     program = parse(tokens)
-    # [TODO] semântica e geração de C; por enquanto --ast é o padrão
-    write_output(format_ast(program), output_file)
+    if args.ast:
+      write_output(format_ast(program), output_file)
+      return 0
+
+    annotated = analyze(program)
+    if args.symbols:
+      write_output(format_symbols(annotated), output_file)
+      return 0
+
+    c_source = generate_c(annotated)
+    if args.emit_c:
+      write_output(c_source, output_file)
+      return 0
+
+    executable = output_file or Path(input_file.stem.lower())
+    compile_c(c_source, executable, [Path(p) for p in args.link])
+    print(f"Executável gerado: {executable}", file=sys.stderr)
     return 0
   except TokenizationError as error:
     print(f"{input_file}: erro léxico: {error}", file=sys.stderr)
   except ParseError as error:
     print(f"{input_file}: erro sintático: {error}", file=sys.stderr)
+  except SemanticError as error:
+    print(f"{input_file}: erro semântico: {error}", file=sys.stderr)
+  except NotImplementedError as error:
+    print(f"{input_file}: {error}", file=sys.stderr)
+  except CompileError as error:
+    print(f"{input_file}: {error}", file=sys.stderr)
   return 1
 
 
