@@ -60,8 +60,9 @@ class LexerRegexTestCase(unittest.TestCase):
                 self.check_match(TokenType.IDENTIFIER, val, False)
 
     def test_special_chatacter(self):
-        valid = [".", ",", ";", "(", ")"]
-        invalid = [":", "[","]", "{","}", "\""]
+        # ":" é usado na referência modificada: NOME(1:2)
+        valid = [".", ",", ";", "(", ")", ":"]
+        invalid = ["[","]", "{","}", "\""]
 
         for val in valid:
             with self.subTest():

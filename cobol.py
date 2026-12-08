@@ -1,128 +1,94 @@
-# Analisador Lexico de Cobol
-# Transforma de COBOL pra C 
-# ^ acho que esse não precisa ainda? Qlqr coisa, oq estiver aqui é caminho já
-# ^ por enquanto vamo só dizer se o arquivo lido é cobol valido ou não
-
+# Compilador de COBOL para C.
+#
+# Por enquanto faz a análise léxica e sintática:
+#   python cobol.py -i programa.cbl --tokens   # lista de tokens
+#   python cobol.py -i programa.cbl --ast      # árvore sintática
+#
 # REGRAS DE PROJETO:
 # TAB -> 2 espaços
-# Evitar passar da coluna 80, 100 é limite real 
-# nome de funcoes e vars em portugues
-# Separem funções completamente diferentes com 2 \n, sub-funções relacionadas com 1
-# variaveis declaradas no escopo usado. 1 \n entre elas e o codigo seguinte
-# comentario faz como quiser.
-# se quiser marcar algo pra fazer dps, comenta "[TODO]" naquela seção
-# como escrever função e estilizar, tanto faz. Só não deixa feio demais tbm 
-# Tentar não quebrar nos push, implementa uma coisa por vez e garante que roda 
-# Não precisa estar completo, só não crashar ou dar erro 
+# Evitar passar da coluna 80, 100 é limite real
+# Código (nomes de funções, variáveis, classes, arquivos) em inglês;
+#   comentários podem ser em português.
+# Separem funções completamente diferentes com 2 \n, sub-funções
+#   relacionadas com 1
+# Se quiser marcar algo pra fazer dps, comenta "[TODO]" naquela seção
+# Tentar não quebrar nos push, implementa uma coisa por vez e garante
+#   que roda
 
-# Ideia doq tem que fazer:
-# 0. Primeiro só analisar lexicamente (retorna se é valido ou nn). Dps a gente mete o C
-# 1. Ler o arquivo e conseguir discernir cada seção
-#   -> Acho legal a gente dedicar cada um pra uma seção pra acelerar
-# 2. Desenvolver a tabela hardcoded das palavras reservadas e tals 
-# 3. O analisador de arvore la do chaim (aula mais recente) parece boa
-#   referencia. 
-#   -> ele mostra como funciona o codigo em C +/-
-#   -> tbm mostrou que recursão à esquerda dá ruim, evitar com o truque dele
-
-import time
-import os
-import sys
 import argparse
+import sys
 from pathlib import Path
-# imports malucos aqui
+
+from lexer.errors import TokenizationError
 from lexer.lexer import lexer
-
-def read_file(input_file):
-  # Lê o arquivo de cobol e salva oq for necessário em alguma variável.
-
-  # Se quiserem, podemos fazer que ele lê enquanto analisa. 
-  #   -> Acho que daí deixa de ser compilador e vira interpretador
-  # Melhor salvar todo o texto em uma variavel e dps ir quebrando ela conforme
-  #  analisa
-  # Opinem.
-
-  #check vamo faze isso ai msm -g 
-
-  file = open(input_file, 'r')
-  content = file.read()
-
-  print(f"File \"{os.path.basename(input_file)}\" read. Contents:")
-  print(content)
-
-  file.close()
-  return content
+from parser import ParseError, format_ast, parse
 
 
-def start_lex(code : str):
-  # Inicializa o analisador lexico, chama as funções necessárias para sua
-  #  execução
-
-  # Aqui a gente expande conforme necessário. 
-  # Sub-funções ficam abaixo desta função.
-
-  print("Iniciando análise léxica...")
-
-  tokens = lexer(code)
-
-  print("Resultado da análise léxica:")
-  return tokens
+def read_file(input_file: Path) -> str:
+  with open(input_file, encoding="utf-8") as file:
+    return file.read()
 
 
-def print_results(output_file):
-  # Imprime os resultados em um arquivo separado.
-  # Podemos colocar que ele tbm fala um resumo simples no terminal pra ajudar
-
-  print(output_file)
-
-
-# só para silenciar saídas se executar com "-q"
-class NullDevice:
-  def write(self, s):
-    pass
-  def flush(s):
-    pass
+def format_tokens(tokens) -> str:
+  lines = []
+  for token in tokens:
+    lines.append(f"{token.line:5}:{token.column:<3} "
+                 f"{token.type.name:<20} {token.value!r}")
+  return "\n".join(lines)
 
 
-def main():
-  # aqui a gente coloca só o seguinte:
-  # * ler arquivo de entrada com read_file()
-  # * analisar lexicamente usando start_lex()
-  #   * envolver o comando acima com try pra cuidar de exceções
-  # * printar saida do jeito que for melhor, usando print_results()
+def write_output(text: str, output_file: Path | None) -> None:
+  if output_file is None:
+    print(text)
+    return
+  with open(output_file, "w", encoding="utf-8") as file:
+    file.write(text + "\n")
+  print(f"Saída gravada em {output_file}", file=sys.stderr)
 
-  # pra funcionar os argumentos do arquivo
-  parser = argparse.ArgumentParser(description="COBOL lexical interpreter")
-  parser.add_argument("-i", "--input", type=str, help="COBOL input file")
-  parser.add_argument("-o", "--output", type=str, help="Analysis output file")
-  parser.add_argument("-q", "--quiet", action="store_true", help="Silence outputs")
 
-  args = parser.parse_args()
+def build_arg_parser() -> argparse.ArgumentParser:
+  arg_parser = argparse.ArgumentParser(description="COBOL to C compiler")
+  arg_parser.add_argument("-i", "--input", default="input.cbl",
+                          help="COBOL input file (default: input.cbl)")
+  arg_parser.add_argument("-o", "--output",
+                          help="output file (default: stdout)")
+  arg_parser.add_argument("-I", "--copybook-dir", action="append",
+                          default=[], help="extra copybook directory")
+  stage = arg_parser.add_mutually_exclusive_group()
+  stage.add_argument("--tokens", action="store_true",
+                     help="stop after the lexer and print the tokens")
+  stage.add_argument("--ast", action="store_true",
+                     help="stop after the parser and print the AST")
+  return arg_parser
 
-  if args.quiet:
-    sys.stdout = NullDevice()
 
-  # ambos input_file e output_file tem um arquivo default caso não especifique
-  if args.input:
-    input_file = os.path.expanduser(f"./{args.input}")
-  else:
-    input_file = os.path.expanduser("./input.cbl")
+def main(argv: list[str] | None = None) -> int:
+  args = build_arg_parser().parse_args(argv)
+  input_file = Path(args.input).expanduser()
+  output_file = Path(args.output).expanduser() if args.output else None
 
-  if args.output:
-    output_file = os.path.expanduser(f"./{args.output}")
-  else:
-    output_file = os.path.expanduser("./output.txt")
-
-#-- main de verdade --
-  print("ANALISADOR MUITO MODERNO VERSÃO 39")
-  code = read_file(input_file)
   try:
-    tokens = start_lex(code)
-  except Exception as e:
-    print(f"Exceção durante a análise léxica: {e}")
-  print_results(str(tokens))
+    code = read_file(input_file)
+  except OSError as error:
+    print(f"Erro ao ler {input_file}: {error}", file=sys.stderr)
+    return 1
+
+  try:
+    tokens = lexer(code, input_file, args.copybook_dir)
+    if args.tokens:
+      write_output(format_tokens(tokens), output_file)
+      return 0
+
+    program = parse(tokens)
+    # [TODO] semântica e geração de C; por enquanto --ast é o padrão
+    write_output(format_ast(program), output_file)
+    return 0
+  except TokenizationError as error:
+    print(f"{input_file}: erro léxico: {error}", file=sys.stderr)
+  except ParseError as error:
+    print(f"{input_file}: erro sintático: {error}", file=sys.stderr)
+  return 1
 
 
 if __name__ == "__main__":
-  main()
-
+  sys.exit(main())
