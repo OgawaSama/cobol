@@ -60,6 +60,26 @@ class PictureTestCase(unittest.TestCase):
 
 class LayoutTestCase(unittest.TestCase):
 
+  def test_undefined_reference_reports_line(self):
+    code = fixed([
+      "IDENTIFICATION DIVISION.", "PROGRAM-ID. TESTE.",
+      "DATA DIVISION.", "WORKING-STORAGE SECTION.", "01 A PIC 9.",
+      "PROCEDURE DIVISION.", "P1. MOVE NOPE TO A."])
+    with self.assertRaises(SemanticError) as ctx:
+      analyze(parse(lexer(code)))
+    self.assertGreater(ctx.exception.line, 0)
+
+  def test_subscript_count_reports_line(self):
+    code = fixed([
+      "IDENTIFICATION DIVISION.", "PROGRAM-ID. TESTE.",
+      "DATA DIVISION.", "WORKING-STORAGE SECTION.",
+      "01 TAB.", "   05 ROW OCCURS 3 TIMES.",
+      "      10 CELL PIC X.",
+      "PROCEDURE DIVISION.", "P1. MOVE 'A' TO CELL."])
+    with self.assertRaises(SemanticError) as ctx:
+      analyze(parse(lexer(code)))
+    self.assertGreater(ctx.exception.line, 0)
+
   def test_sequential_offsets_and_groups(self):
     annotated = analyze_source(
       "01 A PIC 9(03).",

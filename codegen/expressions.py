@@ -106,7 +106,10 @@ def function_field(ctx: Context, call: ast.FunctionCall) -> str:
 def numeric_literal(ctx: Context, literal: ast.Literal) -> str:
   # "-3.50" -> COB_NUM(-350, 2)
   text = literal.value
-  fraction = Fraction(text)
+  try:
+    fraction = Fraction(text)
+  except (ValueError, ZeroDivisionError) as error:
+    raise ctx.error(f"literal numérico inválido: {text}", literal) from error
   scale = len(text.split(".")[1]) if "." in text else 0
   value = int(fraction * 10 ** scale)
   if abs(value) > MAX_INT_LITERAL:
@@ -142,6 +145,15 @@ def num_expr(ctx: Context, expr: ast.Expr) -> str:
   if isinstance(expr, ast.LengthOf):
     item = ctx.resolve(expr.target)
     return f"COB_NUM({item.size}, 0)"
+  if isinstance(expr, ast.FunctionCall):
+    name = expr.name.upper()
+    if name == "LENGTH" and len(expr.args) == 1:
+      arg = expr.args[0]
+      if isinstance(arg, ast.Ref):
+        item = ctx.resolve(arg)
+        return f"COB_NUM({item.size}, 0)"
+      raise ctx.error("FUNCTION LENGTH só aceita referência a um dado", expr)
+    raise ctx.error(f"FUNCTION {expr.name} não é numérica", expr)
   raise ctx.error(f"expressão {type(expr).__name__} não é numérica", expr)
 
 

@@ -9,7 +9,7 @@ import codegen_stubs
 from codegen import CodegenError, compile_c, generate_c
 from lexer.lexer import lexer
 from parser import parse
-from semantics import analyze
+from semantics import SemanticError, analyze
 from test_codegen_base import fixed
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -202,7 +202,7 @@ class FlowErrorsTestCase(unittest.TestCase):
 
   def test_perform_unknown_target(self):
     source = program([], ["P1.", "   PERFORM NOWHERE", "   STOP RUN."])
-    with self.assertRaisesRegex(CodegenError, "NOWHERE"):
+    with self.assertRaisesRegex(SemanticError, "NOWHERE"):
       translate(source)
 
   def test_perform_paragraph_inside_sections(self):

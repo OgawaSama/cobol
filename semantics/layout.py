@@ -156,4 +156,7 @@ class Layout:
 
 
 def analyze(program: ast.Program) -> AnnotatedProgram:
-  return Layout(program).run()
+  annotated = Layout(program).run()
+  from .checks import check
+  check(annotated)
+  return annotated

@@ -106,6 +106,54 @@ class ExpressionsTestCase(unittest.TestCase):
     self.assertIn("cob_cmp_num", text)
 
 
+class DataStatementsTestCase(unittest.TestCase):
+
+  def setUp(self):
+    self.ctx = make_context(*DATA)
+
+  def test_move_and_compute(self):
+    emit_statement(self.ctx, ast.Move(lit("1"), [ref("N")]))
+    emit_statement(self.ctx, ast.Compute([ref("M")],
+                                           ast.BinOp("/", ref("N"), lit("2"))))
+    self.assertEqual(self.ctx.lines[-2],
+                     "cob_move_num(COB_NUM(1LL, 0), &F_N);")
+    self.assertIn("(void)cob_store(cob_div(",
+                  self.ctx.lines[-1])
+
+  def test_display_numeric_literal(self):
+    emit_statement(self.ctx, ast.Display([lit("-3.50")]))
+    self.assertEqual(self.ctx.lines[-2],
+                     "cob_display_field(&L_1);")
+    self.assertEqual(self.ctx.lines[-1],
+                     "cob_display_newline();")
+
+  def test_add_giving_and_subtract(self):
+    emit_statement(self.ctx, ast.Add([ref("N"), lit("2")],
+                                     giving=[ref("M")]))
+    emit_statement(self.ctx, ast.Subtract([lit("1")],
+                                          targets=[ref("M")]))
+    self.assertIn("cob_store(cob_add(", self.ctx.lines[-2])
+    self.assertIn("cob_sub(cob_num_from_field(&F_M)", self.ctx.lines[-1])
+
+  def test_display_accept_initialize(self):
+    emit_statement(self.ctx, ast.Display([lit("OI", "alphanumeric"),
+                                          ref("N")]))
+    display_lines = list(self.ctx.lines)
+    emit_statement(self.ctx, ast.Accept(ref("S")))
+    emit_statement(self.ctx, ast.Initialize([ref("S")],
+                                            [ast.Replacing(
+                                              "ALPHANUMERIC",
+                                              lit("X", "alphanumeric"))]))
+    self.assertEqual(display_lines[-3],
+                     "cob_display_field(&L_1);")
+    self.assertEqual(display_lines[-2],
+                     "cob_display_field(&F_N);")
+    self.assertEqual(display_lines[-1],
+                     "cob_display_newline();")
+    self.assertEqual(self.ctx.lines[-1],
+                     "cob_move(&L_2, &F_S);")
+
+
 class ContextTestCase(unittest.TestCase):
 
   def test_c_string_escapes(self):
@@ -120,8 +168,10 @@ class ContextTestCase(unittest.TestCase):
 
   def test_unhandled_statement(self):
     ctx = make_context("01 A PIC 9.")
+    class UnknownStatement(ast.Node):
+      pass
     with self.assertRaises(CodegenError) as caught:
-      emit_statement(ctx, ast.Move(lit("1"), [ref("A")], line=7))
+      emit_statement(ctx, UnknownStatement(line=7))
     self.assertEqual(caught.exception.line, 7)
 
 
