@@ -39,6 +39,12 @@ def emit_display(ctx: Context, node: ast.Display) -> None:
   for item in node.items:
     if isinstance(item, ast.Literal) and item.kind == "numeric":
       ctx.emit(f"cob_display_field(&{ctx.literal(item.value)});")
+    elif isinstance(item, ast.Figurative):
+      values = {"ZERO": "0", "SPACE": " ", "QUOTE": '"'}
+      value = values.get(item.name)
+      if value is None:
+        raise ctx.error(f"DISPLAY de {item.name} não suportado", item)
+      ctx.emit(f"cob_display_field(&{ctx.literal(value)});")
     else:
       ctx.emit(f"cob_display_field({field_ptr(ctx, item)});")
   if not node.no_advancing:

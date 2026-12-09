@@ -4,10 +4,8 @@
  * Estado: versao inicial funcional, escrita no Dia 0 para que o C gerado
  * (e tests/golden/calcmd01.c) ja compile e rode. Funciona: move,
  * comparacao, aritmetica, DISPLAY/ACCEPT, subscritos, CALL.
- * Faltam (marcados TODO, cobram "not implemented" e saem): cob_edit,
- * arquivos, INSPECT e FUNCTION REVERSE. Os formatos de saida (por exemplo
- * como DISPLAY mostra numerico com sinal) ainda precisam ser conferidos
- * contra o GnuCOBOL.
+ * Implementacao da Parte 3 concluida: edicao numerica, arquivos LINE
+ * SEQUENTIAL, INSPECT e FUNCTION REVERSE.
  */
 #include "cobrt.h"
 
@@ -33,12 +31,6 @@ void cob_runtime_error(const char *format, ...) {
   va_end(args);
   fprintf(stderr, "\n");
   exit(1);
-}
-
-static void cob_unimplemented(const char *what) {
-  fflush(stdout);
-  fprintf(stderr, "cobrt: %s not implemented yet\n", what);
-  exit(2);
 }
 
 static cob_int pow10_int(int n) {
@@ -230,11 +222,121 @@ int cob_store(cob_num v, cob_field *dst) {
 }
 
 void cob_edit(cob_num v, cob_field *dst) {
-  (void)v;
-  (void)dst;
-  /* TODO(Parte 3): aplicar dst->edit_mask (Z, 9, *, B, 0, /, +, -, CR,
-   * DB, $, ponto e virgula, respeitando DECIMAL-POINT IS COMMA) */
-  cob_unimplemented("cob_edit (numeric edited fields)");
+  const char *mask = dst->edit_mask;
+  if (!mask) {
+    memset(dst->data, ' ', dst->size);
+    return;
+  }
+
+  cob_int value = v.error ? 0 : v.value;
+  int negative = value < 0;
+  if (negative) value = -value;
+  value = rescale(COB_NUM(value, v.scale), dst->scale);
+  value %= pow10_int(dst->digits);
+
+  char digits[128];
+  if (dst->digits >= (int)sizeof(digits)) {
+    cob_runtime_error("numeric edited field has too many digits");
+  }
+  for (int i = dst->digits - 1; i >= 0; i--) {
+    digits[i] = (char)('0' + (int)(value % 10));
+    value /= 10;
+  }
+
+  char point = g_decimal_comma ? ',' : '.';
+  char separator = g_decimal_comma ? '.' : ',';
+  int decimal_seen = 0;
+  int integer_digits = dst->digits - dst->scale;
+  int first_significant = -1;
+  for (int i = 0; i < integer_digits; i++) {
+    if (digits[i] != '0') {
+      first_significant = i;
+      break;
+    }
+  }
+  int seen_integer = first_significant >= 0;
+  int integer_index = 0;
+  int fraction_index = integer_digits;
+
+  size_t output_size = dst->size;
+  memset(dst->data, ' ', output_size);
+  size_t out = 0;
+
+  for (size_t i = 0; i < strlen(mask) && out < output_size;) {
+    const char *m = mask + i;
+    if (strncmp(m, "CR", 2) == 0) {
+      dst->data[out++] = negative ? 'C' : ' ';
+      if (out < output_size) dst->data[out++] = negative ? 'R' : ' ';
+      i += 2;
+    } else if (strncmp(m, "DB", 2) == 0) {
+      dst->data[out++] = negative ? 'D' : ' ';
+      if (out < output_size) dst->data[out++] = negative ? 'B' : ' ';
+      i += 2;
+    } else {
+      char c = mask[i++];
+      if (c == 'Z' || c == '9' || c == '*') {
+        if (!decimal_seen) {
+          if (integer_index < integer_digits) {
+            char digit = digits[integer_index++];
+            if (c == '9') {
+              dst->data[out++] = digit;
+              seen_integer = 1;
+            } else if (c == '*') {
+              if (!seen_integer && digit == '0')
+                dst->data[out++] = '*';
+              else {
+                dst->data[out++] = digit;
+                seen_integer = 1;
+              }
+            } else {
+              if (!seen_integer && digit == '0')
+                dst->data[out++] = ' ';
+              else {
+                dst->data[out++] = digit;
+                seen_integer = 1;
+              }
+            }
+          } else {
+            decimal_seen = 1;
+            if (fraction_index < dst->digits) {
+              char digit = digits[fraction_index++];
+              dst->data[out++] = digit;
+            }
+          }
+        } else if (fraction_index < dst->digits) {
+          char digit = digits[fraction_index++];
+          if (c == '*')
+            dst->data[out++] = digit;
+          else
+            dst->data[out++] = digit;
+        }
+      } else if (c == '.' || c == ',') {
+        if (c == point) {
+          decimal_seen = 1;
+          dst->data[out++] = point;
+        } else if (c == separator) {
+          if (seen_integer)
+            dst->data[out++] = separator;
+        } else {
+          dst->data[out++] = c;
+        }
+      } else if (c == '+') {
+        dst->data[out++] = negative ? '-' : '+';
+      } else if (c == '-') {
+        dst->data[out++] = negative ? '-' : ' ';
+      } else if (c == '$') {
+        dst->data[out++] = '$';
+      } else if (c == 'B') {
+        dst->data[out++] = ' ';
+      } else if (c == '/') {
+        dst->data[out++] = '/';
+      } else if (c == '0') {
+        dst->data[out++] = '0';
+      } else {
+        dst->data[out++] = c;
+      }
+    }
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -381,47 +483,166 @@ void cob_display_newline(void) { fputc('\n', stdout); }
 void cob_accept(cob_field *dst) {
   char line[4096];
   fflush(stdout);                       /* o prompt aparece antes da leitura */
-  if (!fgets(line, sizeof line, stdin)) line[0] = '\0';
+  if (!fgets(line, sizeof line, stdin)) {
+    if (dst->category == COB_NUMERIC ||
+        dst->category == COB_NUMERIC_EDITED) {
+      cob_move_fig(COB_FIG_ZERO, dst);
+    } else {
+      cob_move_fig(COB_FIG_SPACE, dst);
+    }
+    return;
+  }
   size_t length = strcspn(line, "\r\n");
   cob_field temp = {(uint8_t *)line, length, COB_ALNUM, 0, 0, 0, NULL};
   cob_move(&temp, dst);
 }
 
 /* ------------------------------------------------------------------ */
-/* arquivos, INSPECT, REVERSE  (TODO Parte 3)                          */
+/* arquivos, INSPECT, REVERSE                                         */
 /* ------------------------------------------------------------------ */
 
 void cob_open(cob_file *f, int mode) {
-  (void)f; (void)mode;
-  cob_unimplemented("cob_open");
+  if (f->is_open && f->fp) {
+    fclose(f->fp);
+    f->fp = NULL;
+    f->is_open = 0;
+  }
+  const char *open_mode;
+  switch (mode) {
+    case COB_OPEN_INPUT:  open_mode = "r"; break;
+    case COB_OPEN_OUTPUT: open_mode = "w"; break;
+    case COB_OPEN_EXTEND: open_mode = "a"; break;
+    case COB_OPEN_IO:     open_mode = "r+"; break;
+    default:
+      cob_runtime_error("unknown open mode for file '%s'", f->name);
+  }
+  f->fp = fopen(f->path, open_mode);
+  if (!f->fp) {
+    if (f->status) {
+      cob_field status = COB_LIT("35");
+      cob_move(&status, f->status);
+    } else {
+      cob_runtime_error("cannot open file '%s' (assigned to '%s')",
+                        f->name, f->path);
+    }
+    f->mode = mode;
+    f->is_open = 0;
+    return;
+  }
+  f->mode = mode;
+  f->is_open = 1;
+  if (f->status) {
+    cob_field status = COB_LIT("00");
+    cob_move(&status, f->status);
+  }
 }
 
 void cob_close(cob_file *f) {
-  (void)f;
-  cob_unimplemented("cob_close");
+  if (f->is_open && f->fp) {
+    if (fclose(f->fp) != 0 && f->status) {
+      cob_field status = COB_LIT("30");
+      cob_move(&status, f->status);
+    } else if (f->status) {
+      cob_field status = COB_LIT("00");
+      cob_move(&status, f->status);
+    }
+  }
+  f->fp = NULL;
+  f->is_open = 0;
 }
 
 int cob_read(cob_file *f) {
-  (void)f;
-  cob_unimplemented("cob_read");
-  return 0;
+  if (!f->is_open || !f->fp) {
+    if (f->status) {
+      cob_field status = COB_LIT("47");
+      cob_move(&status, f->status);
+    }
+    cob_runtime_error("attempt to read unopened file '%s'", f->name);
+  }
+  memset(f->record->data, ' ', f->record->size);
+  char *line = (char *)malloc(f->record->size + 4096);
+  if (!line) cob_runtime_error("out of memory reading file '%s'", f->name);
+  if (!fgets(line, (int)(f->record->size + 4096), f->fp)) {
+    free(line);
+    if (f->status) {
+      cob_field status = COB_LIT("10");
+      cob_move(&status, f->status);
+    }
+    return 0;
+  }
+  size_t length = strcspn(line, "\r\n");
+  if (length > f->record->size) length = f->record->size;
+  memcpy(f->record->data, line, length);
+  free(line);
+  if (f->status) {
+    cob_field status = COB_LIT("00");
+    cob_move(&status, f->status);
+  }
+  return 1;
 }
 
 void cob_write(cob_file *f, const cob_field *record) {
-  (void)f; (void)record;
-  cob_unimplemented("cob_write");
+  if (!f->is_open || !f->fp) {
+    if (f->status) {
+      cob_field status = COB_LIT("48");
+      cob_move(&status, f->status);
+    }
+    cob_runtime_error("attempt to write to unopened file '%s'", f->name);
+  }
+  size_t end = record->size;
+  while (end > 0 && record->data[end - 1] == ' ') end--;
+  if (end) fwrite(record->data, 1, end, f->fp);
+  fputc('\n', f->fp);
+  if (ferror(f->fp)) {
+    if (f->status) {
+      cob_field status = COB_LIT("30");
+      cob_move(&status, f->status);
+    }
+    cob_runtime_error("error writing file '%s'", f->name);
+  }
+  if (f->status) {
+    cob_field status = COB_LIT("00");
+    cob_move(&status, f->status);
+  }
 }
 
 void cob_inspect_tally(const cob_field *target, int mode,
                        const cob_field *pattern, cob_field *counter) {
-  (void)target; (void)mode; (void)pattern; (void)counter;
-  cob_unimplemented("cob_inspect_tally");
+  if (!target || !counter) cob_runtime_error("invalid INSPECT operands");
+  cob_int count = 0;
+  if (mode == COB_TALLY_CHARACTERS) {
+    count = (cob_int)target->size;
+  } else if (mode == COB_TALLY_LEADING) {
+    if (!pattern || pattern->size == 0) return;
+    size_t i = 0;
+    while (i + pattern->size <= target->size &&
+           memcmp(target->data + i, pattern->data, pattern->size) == 0) {
+      i += pattern->size;
+      count++;
+    }
+  } else {
+    if (!pattern || pattern->size == 0) return;
+    for (size_t i = 0; i + pattern->size <= target->size;) {
+      if (memcmp(target->data + i, pattern->data, pattern->size) == 0) {
+        count++;
+        i += pattern->size;
+      } else {
+        i++;
+      }
+    }
+  }
+  cob_store(cob_add(cob_num_from_field(counter), COB_NUM(count, 0)), counter);
 }
 
 cob_field cob_func_reverse(const cob_field *src) {
-  (void)src;
-  cob_unimplemented("cob_func_reverse");
-  return *src;
+  static uint8_t reverse_buffer[65536];
+  static cob_field result = {reverse_buffer, 0, COB_ALNUM, 0, 0, 0, NULL};
+  if (src->size > sizeof(reverse_buffer))
+    cob_runtime_error("REVERSE field is too large");
+  result.size = src->size;
+  for (size_t i = 0; i < src->size; i++)
+    reverse_buffer[i] = src->data[src->size - 1 - i];
+  return result;
 }
 
 /* ------------------------------------------------------------------ */

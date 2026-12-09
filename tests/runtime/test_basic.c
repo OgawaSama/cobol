@@ -89,6 +89,43 @@ int main(void) {
   cob_field part = cob_refmod(&table, 3, 2);
   assert(equals(&part, "BB"));
 
+  /* Numeric-edited output follows DECIMAL-POINT IS COMMA. */
+  uint8_t edited_data[6];
+  cob_field edited = {edited_data, sizeof edited_data, COB_NUMERIC_EDITED,
+                      5, 2, 0, "ZZZ,ZZ"};
+  cob_edit(COB_NUM(12345, 2), &edited);
+  assert(equals(&edited, "123,45"));
+
+  /* INSPECT tallying and FUNCTION REVERSE. */
+  cob_field inspect_target = COB_LIT("A@@B@ ");
+  cob_field at = COB_LIT("@");
+  cob_field tally = num_field(40, 3, 0, 0);
+  cob_move_fig(COB_FIG_ZERO, &tally);
+  cob_inspect_tally(&inspect_target, COB_TALLY_ALL, &at, &tally);
+  assert(cob_num_from_field(&tally).value == 3);
+  cob_field leading_target = COB_LIT("@@@A");
+  cob_move_fig(COB_FIG_ZERO, &tally);
+  cob_inspect_tally(&leading_target, COB_TALLY_LEADING, &at, &tally);
+  assert(cob_num_from_field(&tally).value == 3);
+  cob_field reversed_source = COB_LIT("ABCD");
+  cob_field reversed = cob_func_reverse(&reversed_source);
+  assert(equals(&reversed, "DCBA"));
+
+  /* LINE SEQUENTIAL writes trimmed records and reads them padded. */
+  uint8_t record_data[6] = {'A', 'B', ' ', ' ', ' ', ' '};
+  cob_field record = {record_data, sizeof record_data, COB_ALNUM,
+                      0, 0, 0, NULL};
+  cob_file file = {"TEST", "runtime-test.dat", &record, NULL, NULL, 0, 0};
+  cob_open(&file, COB_OPEN_OUTPUT);
+  cob_write(&file, &record);
+  cob_close(&file);
+  cob_open(&file, COB_OPEN_INPUT);
+  assert(cob_read(&file) == 1);
+  assert(equals(&record, "AB    "));
+  assert(cob_read(&file) == 0);
+  cob_close(&file);
+  assert(remove("runtime-test.dat") == 0);
+
   /* RETURN-CODE comeca em zero */
   assert(cob_get_return_code() == 0);
   return 0;

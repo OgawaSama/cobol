@@ -21,7 +21,7 @@ class RuntimeTestCase(unittest.TestCase):
       # O driver compila "program.c" + runtime; aqui o teste é o programa
       compile_c(test_source.read_text(encoding="utf-8"), executable)
       result = subprocess.run([str(executable)], capture_output=True,
-                              text=True)
+                              text=True, cwd=directory)
     self.assertEqual(result.returncode, 0, result.stderr)
 
   def test_golden_calcmd01(self):

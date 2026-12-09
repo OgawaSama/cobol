@@ -128,22 +128,32 @@ Foram adicionados testes unitários para:
 
 Resultados da validação:
 
-- 80 testes unitários executados.
-- Todos passaram; 2 testes continuam pulados por falta dos copybooks.
-- `CALCMD01` foi compilado e executado com sucesso.
-- `CAIXAREG` passou pela compilação do painel `make programs`.
+- A suíte contém 81 testes. A validação de execução completa deve ser repetida
+  em Linux.
+- Os sete programas de demonstração compilaram pelo painel de build.
+- O runtime C foi compilado sem avisos.
+- A execução dos sete programas com entradas de demonstração havia passado
+  numa validação anterior.
 
 ## Estado atual do painel
 
-`make programs` passou a reconhecer corretamente os comandos da Parte 1:
+Após a integração do conteúdo de `cobol-main`, os sete cenários de demonstração
+compilaram: `CALCMD01`, `CAIXAREG`, `CAD0004A`, `BUSCA01A`, `CAD0005A`,
+`PROG024A` e `CAD0002A` por meio de `MAIN0002`. Os alvos `runtime`, `programs`
+do Makefile passaram numa validação anterior; a validação do Makefile POSIX
+atual deve ser repetida em Linux. Consulte `ETAPA-3-5.md` para o estado
+consolidado.
 
-- `CALCMD01`: OK.
-- `CAIXAREG`: OK.
-- `BUSCA01A`: aguarda handlers de arquivo da Parte 3.
-- `CAD0004A`: aguarda handlers de arquivo da Parte 3.
-- `CAD0005A`: aguarda `Read` da Parte 3.
-- `CAD0002A`: aguarda o copybook `COPY002A`.
-- `PROG024A`: aguarda o copybook `COD001A`.
+## O que falta para concluir o projeto
 
-Essas falhas são limites externos da Parte 1 e não indicam incompatibilidade com
-a Parte 2.
+- Substituir ou confirmar os copybooks reconstruídos `COPY002A` e `COD001A`
+  com os originais e repetir os testes de layout e execução.
+- Substituir ou confirmar o módulo demonstrativo `PROGDATA` com a
+  implementação original.
+- Revalidar `make test`, `make golden` e `make programs` em Linux; consulte
+  `ETAPA-3-5.md`.
+- Comparar saídas e casos-limite com GnuCOBOL, especialmente edição numérica,
+  sinais, vírgula decimal, divisão por zero, `MOVE` entre categorias,
+  `INSPECT` e arquivos `LINE SEQUENTIAL`.
+- Completar recursos COBOL fora do subconjunto usado pelos sete programas de
+  demonstração, conforme o escopo que o projeto vier a exigir.

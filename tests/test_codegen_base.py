@@ -127,6 +127,12 @@ class DataStatementsTestCase(unittest.TestCase):
     self.assertEqual(self.ctx.lines[-1],
                      "cob_display_newline();")
 
+  def test_display_space(self):
+    emit_statement(self.ctx, ast.Display([ast.Figurative("SPACE")]))
+    self.assertEqual(self.ctx.lines,
+                     ["cob_display_field(&L_1);",
+                      "cob_display_newline();"])
+
   def test_add_giving_and_subtract(self):
     emit_statement(self.ctx, ast.Add([ref("N"), lit("2")],
                                      giving=[ref("M")]))
