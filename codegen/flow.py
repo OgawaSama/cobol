@@ -101,7 +101,12 @@ def emit_perform_target(ctx: Context, node: ast.Perform) -> None:
 
 def emit_perform_body(ctx: Context, node: ast.Perform) -> None:
   if node.body is not None:
+    # label do EXIT PERFORM CYCLE: fica antes do incremento do VARYING
+    cycle = ctx.temp("cycle")
+    ctx.loops.append(cycle)
     emit_statements(ctx, node.body)
+    ctx.loops.pop()
+    ctx.emit(f"{cycle}: ;")
   else:
     emit_perform_target(ctx, node)
 
@@ -194,8 +199,19 @@ def emit_goback(ctx: Context, node: ast.Goback) -> None:
 @handles(ast.Exit)
 def emit_exit(ctx: Context, node: ast.Exit) -> None:
   # EXIT sozinho não faz nada; EXIT PROGRAM sai do subprograma
-  if node.program and ctx.is_subprogram:
-    ctx.emit("longjmp(goback_env, 1);")
+  if node.program:
+    if ctx.is_subprogram:
+      ctx.emit("longjmp(goback_env, 1);")
+  elif node.perform:
+    if not ctx.loops:
+      raise ctx.error("EXIT PERFORM fora de um PERFORM em linha", node)
+    ctx.emit(f"goto {ctx.loops[-1]};" if node.cycle else "break;")
+  elif node.paragraph:
+    if ctx.paragraph is None:
+      raise ctx.error("EXIT PARAGRAPH fora de um parágrafo nomeado", node)
+    ctx.emit(f"goto {proc_c_name(ctx.paragraph, False)}_exit;")
+  elif node.section:
+    ctx.emit("goto sec_exit;")
 
 
 @handles(ast.Continue)
@@ -211,6 +227,9 @@ def emit_call(ctx: Context, node: ast.Call) -> None:
                     "literal", node)
   name = c_string(target.value.upper())
   if node.using:
+    for argument in node.using:
+      if isinstance(argument, ast.Literal) and argument.kind == "numeric":
+        raise ctx.error("CALL com literal numérico não suportado", node)
     args = ", ".join(field_ptr(ctx, ref) for ref in node.using)
     ctx.emit(f"cob_call({name}, {len(node.using)}, "
              f"(cob_field *[]){{{args}}});")

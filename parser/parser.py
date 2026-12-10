@@ -16,6 +16,14 @@ STATEMENT_VERBS = frozenset({
   "ACCEPT", "ADD", "CALL", "CLOSE", "COMPUTE", "CONTINUE", "DISPLAY",
   "EVALUATE", "EXIT", "GO", "GOBACK", "IF", "INITIALIZE", "INSPECT",
   "MOVE", "OPEN", "PERFORM", "READ", "STOP", "SUBTRACT", "WRITE",
+  "DIVIDE", "MULTIPLY", "SET", "STRING", "UNSTRING",
+})
+
+# USAGE: todos guardados como DISPLAY (COMP-3 incluído), ver semantics
+USAGE_WORDS = frozenset({
+  "COMP", "COMPUTATIONAL", "COMP-1", "COMP-2", "COMP-3", "COMP-5",
+  "COMPUTATIONAL-3", "COMPUTATIONAL-5", "BINARY", "PACKED-DECIMAL",
+  "DISPLAY",
 })
 
 FIGURATIVES = {
@@ -57,6 +65,8 @@ class Parser:
   def __init__(self, tokens: list[Token]):
     self.tokens = tokens
     self.pos = 0
+    self.decimal_comma = False
+    self.index_names: list[str] = []
     last = tokens[-1] if tokens else None
     # Token sentinela de fim de arquivo (type None)
     self.eof = Token(None, "<EOF>", last.line if last else 0,
@@ -112,6 +122,24 @@ class Parser:
 
   def is_name(self, token: Token) -> bool:
     return token.type == T.IDENTIFIER
+
+  def read_number(self) -> str:
+    # Consome um NUMERIC_LITERAL. Com DECIMAL-POINT IS COMMA, "5,37"
+    # (vírgula colada nos dois lados) é o número 5.37.
+    token = self.advance()
+    if self.decimal_comma and "." not in token.value:
+      comma, fraction = self.peek(), self.peek(1)
+      if (comma.type == T.SPECIAL_CHARACTER and comma.value == ","
+          and comma.line == token.line
+          and comma.column == token.column + len(token.value)
+          and fraction.type == T.NUMERIC_LITERAL
+          and "." not in fraction.value
+          and fraction.line == comma.line
+          and fraction.column == comma.column + 1):
+        self.advance()
+        self.advance()
+        return f"{token.value}.{fraction.value}"
+    return token.value
 
   def skip_to_period(self) -> None:
     while not self.at_eof() and not self.check("."):
@@ -192,6 +220,7 @@ class Parser:
         self.accept("IS")
         self.expect("COMMA")
         program.decimal_comma = True
+        self.decimal_comma = True
       else:
         self.advance()
     self.expect(".")
@@ -264,7 +293,14 @@ class Parser:
     # Lê entradas de nível e monta a hierarquia pelos números de nível
     roots: list[ast.DataItem] = []
     stack: list[ast.DataItem] = []
+    self.index_names = []
     while self.peek().type == T.NUMERIC_LITERAL:
+      if self.peek().value == "88":
+        condition = self.parse_condition_name()
+        if not stack:
+          raise ParseError("nível 88 sem item anterior", self.peek())
+        stack[-1].conditions.append(condition)
+        continue
       item = self.parse_data_entry()
       if item.level in (1, 77):
         stack = [item]
@@ -277,13 +313,31 @@ class Parser:
                          self.peek())
       stack[-1].children.append(item)
       stack.append(item)
+    # INDEXED BY nome: o índice vira um item numérico independente
+    for name in self.index_names:
+      roots.append(ast.DataItem(77, name, "9(5)", "COMP", line=0))
     return roots
+
+  def parse_condition_name(self) -> ast.ConditionName:
+    # 88 NOME VALUE a [THRU b] [, c ...].
+    line = self.advance().line
+    name = self.expect_name("nome de condição")
+    self.expect("VALUE", "VALUES")
+    self.accept("IS", "ARE")
+    values = []
+    while not self.check("."):
+      start = self.parse_value_literal()
+      end = None
+      if self.accept("THRU", "THROUGH"):
+        end = self.parse_value_literal()
+      values.append((start, end))
+      self.accept(",")
+    self.expect(".")
+    return ast.ConditionName(name, values, line=line)
 
   def parse_data_entry(self) -> ast.DataItem:
     level_token = self.advance()
     level = int(level_token.value)
-    if level == 88:
-      raise ParseError("nível 88 ainda não suportado", level_token)
     if not (1 <= level <= 49 or level == 77):
       raise ParseError("número de nível inválido", level_token)
 
@@ -305,6 +359,18 @@ class Parser:
       elif self.accept("VALUE", "VALUES"):
         self.accept("IS", "ARE")
         item.value = self.parse_value_literal()
+      elif self.check("ASCENDING", "DESCENDING"):
+        self.advance()
+        self.accept("KEY")
+        self.accept("IS")
+        while self.is_name(self.peek()):
+          self.advance()
+      elif self.accept("INDEXED"):
+        self.accept("BY")
+        while self.is_name(self.peek()):
+          self.index_names.append(self.advance().value)
+      elif self.accept("REDEFINES"):
+        item.redefines = self.expect_name("nome do item redefinido")
       elif self.accept("OCCURS"):
         token = self.advance()
         if token.type != T.NUMERIC_LITERAL:
@@ -314,7 +380,7 @@ class Parser:
       elif self.accept("USAGE"):
         self.accept("IS")
         item.usage = self.parse_usage()
-      elif self.check("COMP", "COMPUTATIONAL", "DISPLAY"):
+      elif self.check(*USAGE_WORDS):
         item.usage = self.parse_usage()
       else:
         raise ParseError("cláusula de dado não suportada", self.peek())
@@ -322,7 +388,7 @@ class Parser:
     return item
 
   def parse_usage(self) -> str:
-    token = self.expect("COMP", "COMPUTATIONAL", "DISPLAY")
+    token = self.expect(*USAGE_WORDS)
     return "DISPLAY" if token.value == "DISPLAY" else "COMP"
 
   def parse_value_literal(self) -> ast.Expr:
@@ -330,14 +396,24 @@ class Parser:
     if self.check("+", "-") and \
         self.peek(1).type == T.NUMERIC_LITERAL:
       sign = self.advance().value
-      number = self.advance()
-      value = number.value if sign == "+" else "-" + number.value
+      number = self.read_number()
+      value = number if sign == "+" else "-" + number
       return ast.Literal(value, "numeric", line=token.line)
     if token.type == T.NUMERIC_LITERAL:
-      return ast.Literal(self.advance().value, "numeric", line=token.line)
+      return ast.Literal(self.read_number(), "numeric", line=token.line)
     if token.type == T.ALFANUMERIC_LITERAL:
       return ast.Literal(self.advance().value, "alphanumeric",
                          line=token.line)
+    if self.accept("ALL"):
+      # VALUE ALL '-' / VALUE ALL SPACES
+      figurative = self.parse_figurative()
+      if figurative is None:
+        literal = self.advance()
+        if literal.type != T.ALFANUMERIC_LITERAL:
+          raise ParseError("esperado literal depois de ALL", literal)
+        return ast.Figurative(literal.value, all=True, line=token.line)
+      figurative.all = True
+      return figurative
     figurative = self.parse_figurative()
     if figurative is not None:
       return figurative
@@ -421,6 +497,45 @@ class Parser:
 
   # --- comandos -------------------------------------------------------
 
+  def parse_rounded_refs(self, node) -> list[ast.Ref]:
+    refs = []
+    while self.is_name(self.peek()):
+      refs.append(self.parse_ref())
+      if self.accept("ROUNDED"):
+        node.rounded = True
+    if not refs:
+      raise ParseError("esperado nome de dado", self.peek())
+    return refs
+
+  def parse_conditional_blocks(self, node, first: str, attr: str,
+                               not_attr: str, end_word: str) -> None:
+    # [ON first stmts] [NOT [ON] first stmts] [END-xxx], com first =
+    # "SIZE ERROR" ou "OVERFLOW"
+    words = first.split()
+
+    def at_clause(offset: int) -> bool:
+      return all(self.check(word, offset=offset + i)
+                 for i, word in enumerate(words))
+
+    if self.check("ON") and at_clause(1):
+      self.advance()
+      for _ in words:
+        self.advance()
+      setattr(node, attr, self.parse_statements())
+    negated = 1 if self.check("ON", offset=1) else 0
+    if self.check("NOT") and at_clause(1 + negated):
+      self.advance()
+      if negated:
+        self.advance()
+      for _ in words:
+        self.advance()
+      setattr(node, not_attr, self.parse_statements())
+    self.accept(end_word)
+
+  def parse_size_error(self, node, end_word: str) -> None:
+    self.parse_conditional_blocks(node, "SIZE ERROR", "on_size_error",
+                                  "not_on_size_error", end_word)
+
   def parse_display(self) -> ast.Display:
     line = self.advance().line
     items = []
@@ -442,35 +557,40 @@ class Parser:
     node = ast.Accept(self.parse_ref(), line=line)
     if self.accept("FROM"):
       node.source = self.advance().value
+      if node.source in ("DATE", "DAY") and \
+          self.check("YYYYMMDD", "YYYYDDD"):
+        node.format = self.advance().value
     self.accept("END-ACCEPT")
     return node
 
   def parse_move(self) -> ast.Move:
     line = self.advance().line
+    corresponding = bool(self.accept("CORRESPONDING", "CORR"))
     source = self.parse_operand()
     self.expect("TO")
-    return ast.Move(source, self.parse_ref_list(), line=line)
+    return ast.Move(source, self.parse_ref_list(),
+                    corresponding=corresponding, line=line)
 
   def parse_add(self) -> ast.Add:
     line = self.advance().line
     node = ast.Add(self.parse_operand_list(), line=line)
     if self.accept("TO"):
-      node.targets = self.parse_ref_list()
+      node.targets = self.parse_rounded_refs(node)
     if self.accept("GIVING"):
-      node.giving = self.parse_ref_list()
+      node.giving = self.parse_rounded_refs(node)
     if not node.targets and not node.giving:
       raise ParseError("ADD sem TO ou GIVING", self.peek())
-    self.accept("END-ADD")
+    self.parse_size_error(node, "END-ADD")
     return node
 
   def parse_subtract(self) -> ast.Subtract:
     line = self.advance().line
     node = ast.Subtract(self.parse_operand_list(), line=line)
     self.expect("FROM")
-    node.targets = self.parse_ref_list()
+    node.targets = self.parse_rounded_refs(node)
     if self.accept("GIVING"):
-      node.giving = self.parse_ref_list()
-    self.accept("END-SUBTRACT")
+      node.giving = self.parse_rounded_refs(node)
+    self.parse_size_error(node, "END-SUBTRACT")
     return node
 
   def parse_compute(self) -> ast.Compute:
@@ -485,7 +605,55 @@ class Parser:
       raise ParseError("COMPUTE sem destino", self.peek())
     self.expect("=", "EQUAL")
     node = ast.Compute(targets, self.parse_expr(), rounded, line=line)
-    self.accept("END-COMPUTE")
+    self.parse_size_error(node, "END-COMPUTE")
+    return node
+
+  def parse_multiply(self) -> ast.Multiply:
+    line = self.advance().line
+    node = ast.Multiply(self.parse_operand(), [], line=line)
+    self.expect("BY")
+    while self.at_operand():
+      node.targets.append(self.parse_operand())
+      if self.accept("ROUNDED"):
+        node.rounded = True
+    if not node.targets:
+      raise ParseError("MULTIPLY sem operando depois de BY", self.peek())
+    if self.accept("GIVING"):
+      node.giving = self.parse_rounded_refs(node)
+    elif not all(isinstance(t, ast.Ref) for t in node.targets):
+      raise ParseError("MULTIPLY sem GIVING precisa de nomes de dado",
+                       self.peek())
+    self.parse_size_error(node, "END-MULTIPLY")
+    return node
+
+  def parse_divide(self) -> ast.Divide:
+    line = self.advance().line
+    first = self.parse_operand()
+    if self.accept("BY"):
+      node = ast.Divide(self.parse_operand(), first, line=line)
+      self.expect("GIVING")
+      node.giving = self.parse_rounded_refs(node)
+    else:
+      self.expect("INTO")
+      node = ast.Divide(first, line=line)
+      operands = []
+      while self.at_operand():
+        operands.append(self.parse_operand())
+        if self.accept("ROUNDED"):
+          node.rounded = True
+      if not operands:
+        raise ParseError("DIVIDE sem operando depois de INTO", self.peek())
+      if self.accept("GIVING"):
+        node.dividend = operands[0]
+        node.giving = self.parse_rounded_refs(node)
+      elif all(isinstance(o, ast.Ref) for o in operands):
+        node.targets = operands
+      else:
+        raise ParseError("DIVIDE sem GIVING precisa de nomes de dado",
+                         self.peek())
+    if self.accept("REMAINDER"):
+      node.remainder = self.parse_ref()
+    self.parse_size_error(node, "END-DIVIDE")
     return node
 
   def parse_if(self) -> ast.If:
@@ -652,33 +820,64 @@ class Parser:
 
   def parse_inspect(self) -> ast.Inspect:
     line = self.advance().line
-    target = self.parse_operand()
-    self.expect("TALLYING")
-    tallies = []
+    node = ast.Inspect(self.parse_operand(), line=line)
+    while self.check("TALLYING", "REPLACING"):
+      if self.accept("TALLYING"):
+        self.parse_tallying(node)
+      else:
+        self.advance()
+        self.parse_replacing(node)
+    if not node.tallying and not node.replacing:
+      raise ParseError("INSPECT precisa de TALLYING ou REPLACING",
+                       self.peek())
+    return node
+
+  def parse_tallying(self, node: ast.Inspect) -> None:
     while self.is_name(self.peek()):
       counter = self.parse_ref()
       self.expect("FOR")
       while True:
         if self.accept("CHARACTERS"):
-          tallies.append(ast.Tallying(counter, "CHARACTERS",
-                                      line=counter.line))
+          node.tallying.append(ast.Tallying(counter, "CHARACTERS",
+                                            line=counter.line))
         elif self.check("ALL", "LEADING"):
           mode = self.advance().value
-          tallies.append(ast.Tallying(counter, mode, self.parse_operand(),
-                                      line=counter.line))
+          node.tallying.append(ast.Tallying(counter, mode,
+                                            self.parse_operand(),
+                                            line=counter.line))
         else:
           break
-    if not tallies:
+    if not node.tallying:
       raise ParseError("INSPECT TALLYING incompleto", self.peek())
-    return ast.Inspect(target, tallies, line=line)
+
+  def parse_replacing(self, node: ast.Inspect) -> None:
+    found = False
+    while self.check("ALL", "LEADING", "FIRST", "CHARACTERS"):
+      token = self.advance()
+      pattern = None
+      if token.value != "CHARACTERS":
+        pattern = self.parse_operand()
+      self.expect("BY")
+      node.replacing.append(ast.ReplacingClause(
+        token.value, pattern, self.parse_operand(), line=token.line))
+      found = True
+    if not found:
+      raise ParseError("INSPECT REPLACING incompleto", self.peek())
 
   def parse_call(self) -> ast.Call:
     line = self.advance().line
     node = ast.Call(self.parse_operand(), line=line)
     if self.accept("USING"):
-      self.accept("BY")
-      self.accept("REFERENCE")
-      node.using = self.parse_ref_list()
+      # BY REFERENCE/CONTENT/VALUE (tratados como referência) e vírgulas
+      while True:
+        if self.accept("BY"):
+          self.accept("REFERENCE", "CONTENT", "VALUE")
+        if not self.at_operand():
+          break
+        node.using.append(self.parse_operand())
+        self.accept(",")
+      if not node.using:
+        raise ParseError("CALL USING sem argumentos", self.peek())
     self.accept("END-CALL")
     return node
 
@@ -695,7 +894,100 @@ class Parser:
 
   def parse_exit(self) -> ast.Exit:
     line = self.advance().line
-    return ast.Exit(bool(self.accept("PROGRAM")), line=line)
+    node = ast.Exit(line=line)
+    if self.accept("PROGRAM"):
+      node.program = True
+    elif self.accept("PERFORM"):
+      node.perform = True
+      node.cycle = bool(self.accept("CYCLE"))
+    elif self.accept("PARAGRAPH"):
+      node.paragraph = True
+    elif self.accept("SECTION"):
+      node.section = True
+    return node
+
+  def parse_set(self) -> ast.Set:
+    line = self.advance().line
+    node = ast.Set(self.parse_ref_list(), line=line)
+    if self.accept("UP"):
+      node.mode = "UP"
+      self.expect("BY")
+      node.value = self.parse_operand()
+    elif self.accept("DOWN"):
+      node.mode = "DOWN"
+      self.expect("BY")
+      node.value = self.parse_operand()
+    else:
+      self.expect("TO")
+      if self.accept("TRUE"):
+        node.flag = True
+      elif self.accept("FALSE"):
+        node.flag = False
+      else:
+        node.value = self.parse_operand()
+    return node
+
+  def parse_unstring(self) -> ast.Unstring:
+    line = self.advance().line
+    source = self.parse_operand()
+    self.expect("DELIMITED")
+    self.expect("BY")
+    delimiters = []
+    while True:
+      is_all = bool(self.accept("ALL"))
+      delimiters.append(ast.Delimiter(self.parse_operand(), is_all,
+                                      line=line))
+      if not self.accept("OR"):
+        break
+    node = ast.Unstring(source, delimiters, [], line=line)
+    self.expect("INTO")
+    while self.is_name(self.peek()):
+      item = ast.UnstringInto(self.parse_ref(), line=line)
+      if self.accept("DELIMITER"):
+        self.accept("IN")
+        item.delimiter = self.parse_ref()
+      if self.accept("COUNT"):
+        self.accept("IN")
+        item.count = self.parse_ref()
+      node.into.append(item)
+      self.accept(",")
+    if not node.into:
+      raise ParseError("UNSTRING sem destino", self.peek())
+    while self.check("WITH", "POINTER", "TALLYING"):
+      self.accept("WITH")
+      if self.accept("POINTER"):
+        node.pointer = self.parse_ref()
+      else:
+        self.expect("TALLYING")
+        self.accept("IN")
+        node.tallying = self.parse_ref()
+    self.parse_conditional_blocks(node, "OVERFLOW", "on_overflow",
+                                  "not_on_overflow", "END-UNSTRING")
+    return node
+
+  def parse_string(self) -> ast.StringStmt:
+    line = self.advance().line
+    parts = []
+    while self.at_operand():
+      part = ast.StringPart([], line=line)
+      while self.at_operand():
+        part.values.append(self.parse_operand())
+      self.expect("DELIMITED")
+      self.expect("BY")
+      if not self.accept("SIZE"):
+        part.delimiter = self.parse_operand()
+      parts.append(part)
+    if not parts:
+      raise ParseError("STRING sem origem", self.peek())
+    self.expect("INTO")
+    node = ast.StringStmt(parts, self.parse_ref(), line=line)
+    if self.check("WITH", "POINTER"):
+      self.accept("WITH")
+      self.expect("POINTER")
+      node.pointer = self.parse_ref()
+    self.parse_conditional_blocks(node, "OVERFLOW", "on_overflow",
+                                  "not_on_overflow", "END-STRING")
+    return node
 
   # -------------------------------------------------------------------
   # Condições
@@ -749,6 +1041,8 @@ class Parser:
 
     op = self.parse_relational_operator()
     if op is None:
+      if isinstance(left, ast.Ref) and not left.subscripts:
+        return ast.NameCondition(left, line=line)
       raise ParseError("esperado operador relacional", self.peek())
     return ast.Relation(left, op, self.parse_expr(), line=line)
 
@@ -838,7 +1132,17 @@ class Parser:
   # Operandos e referências
   # -------------------------------------------------------------------
 
+  def at_signed_literal(self) -> bool:
+    # "-3.5" / "+7": sinal colado no número, como em MOVE -3.5 TO X
+    sign, number = self.peek(), self.peek(1)
+    return (sign.type == T.LOGICAL_OPERATOR and sign.value in ("+", "-")
+            and number.type == T.NUMERIC_LITERAL
+            and number.line == sign.line
+            and number.column == sign.column + 1)
+
   def at_operand(self) -> bool:
+    if self.at_signed_literal():
+      return True
     token = self.peek()
     if token.type in (T.IDENTIFIER, T.NUMERIC_LITERAL,
                       T.ALFANUMERIC_LITERAL):
@@ -847,9 +1151,13 @@ class Parser:
 
   def parse_operand(self) -> ast.Expr:
     token = self.peek()
+    if self.at_signed_literal():
+      sign = self.advance().value
+      number = self.read_number()
+      return ast.Literal(number if sign == "+" else "-" + number,
+                         "numeric", line=token.line)
     if token.type == T.NUMERIC_LITERAL:
-      self.advance()
-      return ast.Literal(token.value, "numeric", line=token.line)
+      return ast.Literal(self.read_number(), "numeric", line=token.line)
     if token.type == T.ALFANUMERIC_LITERAL:
       self.advance()
       return ast.Literal(token.value, "alphanumeric", line=token.line)
@@ -919,15 +1227,23 @@ class Parser:
     ref = ast.Ref(token.value, line=token.line)
 
     # NOME(i) / NOME(i j) / NOME(ini:tam) / NOME(i)(ini:tam)
-    if self.check("(") and not self.has_colon_before_close():
+    # e NOME OF GRUPO (qualificação, antes ou depois do subscrito)
+    self.parse_subscripts(ref)
+    while self.accept("OF", "IN"):
+      ref.qualifiers.append(self.expect_name("nome do grupo"))
+      self.parse_subscripts(ref)
+    if self.check("(") and self.has_colon_before_close():
+      ref.refmod = self.parse_refmod()
+    return ref
+
+  def parse_subscripts(self, ref: ast.Ref) -> None:
+    if (self.check("(") and not self.has_colon_before_close()
+        and not ref.subscripts):
       self.advance()
       while not self.check(")"):
         ref.subscripts.append(self.parse_expr())
         self.accept(",")
       self.expect(")")
-    if self.check("(") and self.has_colon_before_close():
-      ref.refmod = self.parse_refmod()
-    return ref
 
   def parse_refmod(self) -> ast.RefMod:
     line = self.expect("(").line

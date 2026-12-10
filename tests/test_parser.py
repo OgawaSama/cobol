@@ -1,11 +1,11 @@
 import unittest
 from pathlib import Path
 
-from lexer.lexer import lexer, find_copybook
+from lexer.lexer import THIRD_PARTY_COPYBOOKS, find_copybook, lexer
 from parser import ParseError, ast, parse
 
 PROGRAMS_DIR = Path(__file__).resolve().parent.parent / "test_programs"
-COPYBOOKS_DIR = PROGRAMS_DIR / "copybooks"
+COPYBOOKS_DIR = THIRD_PARTY_COPYBOOKS
 
 
 def fixed(lines: list[str]) -> str:
@@ -207,13 +207,13 @@ class ParserProgramsTestCase(unittest.TestCase):
         self.assertEqual(program.program_id, name[:-4])
 
   @unittest.skipUnless(find_copybook("COPY002A", [COPYBOOKS_DIR]),
-                       "copybook COPY002A ainda não disponível")
+                       "submodule third_party/codigo_fonte_cobol não inicializado")
   def test_cad0002a(self):
     self.assertEqual(self.parse_file("CAD0002A.cbl").program_id,
                      "CAD0002A")
 
   @unittest.skipUnless(find_copybook("COD001A", [COPYBOOKS_DIR]),
-                       "copybook COD001A ainda não disponível")
+                       "submodule third_party/codigo_fonte_cobol não inicializado")
   def test_prog024a(self):
     self.assertEqual(self.parse_file("PROG024A.cbl").program_id,
                      "PROG024A")

@@ -166,6 +166,11 @@ def expand_copies(tokens: list[Token], search_dirs: list[Path],
   return result
 
 
+# Copybooks originais do COBOL Dicas, vindos do submodule (se inicializado)
+THIRD_PARTY_COPYBOOKS = (Path(__file__).resolve().parent.parent /
+                         "third_party" / "codigo_fonte_cobol")
+
+
 def find_copybook(name: str, search_dirs: list[Path]) -> Path | None:
   for directory in search_dirs:
     for extension in COPYBOOK_EXTENSIONS:
@@ -183,4 +188,5 @@ def _copybook_search_dirs(source_path, copybook_dirs) -> list[Path]:
   else:
     dirs += [Path.cwd(), Path.cwd() / "copybooks"]
   dirs += [Path(d) for d in (copybook_dirs or [])]
+  dirs.append(THIRD_PARTY_COPYBOOKS)
   return dirs

@@ -26,9 +26,11 @@ class Node:
 @dataclass
 class Ref(Node):
   # Referência a dado: NOME, NOME(i), NOME(i)(ini:tam), NOME(ini:tam)
+  # qualifiers: NOME OF GRUPO OF ... -> ["GRUPO", ...] (do mais interno)
   name: str
   subscripts: list[Expr] = field(default_factory=list)
   refmod: Optional[RefMod] = None
+  qualifiers: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -125,7 +127,13 @@ class Not(Node):
   operand: Condition
 
 
-Condition = Union[Relation, ClassCondition, And, Or, Not]
+@dataclass
+class NameCondition(Node):
+  # IF PEDIDO-APROVADO: nome de condição (nível 88) usado sozinho
+  ref: Ref
+
+
+Condition = Union[Relation, ClassCondition, NameCondition, And, Or, Not]
 
 
 # Objetos de WHEN do EVALUATE que dependem do sujeito:
@@ -158,12 +166,15 @@ class Accept(Node):
   # source: None (teclado) ou "DATE", "TIME", "DAY", "DAY-OF-WEEK"...
   target: Ref
   source: Optional[str] = None
+  format: Optional[str] = None   # DATE YYYYMMDD, DAY YYYYDDD
 
 
 @dataclass
 class Move(Node):
+  # corresponding: MOVE CORRESPONDING grupo TO grupo
   source: Expr
   targets: list[Ref]
+  corresponding: bool = False
 
 
 @dataclass
@@ -173,6 +184,9 @@ class Add(Node):
   values: list[Expr]
   targets: list[Ref] = field(default_factory=list)
   giving: list[Ref] = field(default_factory=list)
+  rounded: bool = False
+  on_size_error: Optional[list[Statement]] = None
+  not_on_size_error: Optional[list[Statement]] = None
 
 
 @dataclass
@@ -181,6 +195,9 @@ class Subtract(Node):
   values: list[Expr]
   targets: list[Ref] = field(default_factory=list)
   giving: list[Ref] = field(default_factory=list)
+  rounded: bool = False
+  on_size_error: Optional[list[Statement]] = None
+  not_on_size_error: Optional[list[Statement]] = None
 
 
 @dataclass
@@ -188,6 +205,36 @@ class Compute(Node):
   targets: list[Ref]
   expr: Expr
   rounded: bool = False
+  on_size_error: Optional[list[Statement]] = None
+  not_on_size_error: Optional[list[Statement]] = None
+
+
+@dataclass
+class Multiply(Node):
+  # MULTIPLY factor BY targets            -> giving vazio (alvo = resultado)
+  # MULTIPLY factor BY value GIVING giving -> targets = [value]
+  factor: Expr
+  targets: list[Expr]
+  giving: list[Ref] = field(default_factory=list)
+  rounded: bool = False
+  on_size_error: Optional[list[Statement]] = None
+  not_on_size_error: Optional[list[Statement]] = None
+
+
+@dataclass
+class Divide(Node):
+  # DIVIDE divisor INTO targets                 -> dividend None, giving vazio
+  # DIVIDE divisor INTO dividend GIVING giving  -> dividend preenchido
+  # DIVIDE dividend BY divisor GIVING giving    -> dividend preenchido
+  # remainder: REMAINDER r (só com GIVING)
+  divisor: Expr
+  dividend: Optional[Expr] = None
+  targets: list[Ref] = field(default_factory=list)
+  giving: list[Ref] = field(default_factory=list)
+  remainder: Optional[Ref] = None
+  rounded: bool = False
+  on_size_error: Optional[list[Statement]] = None
+  not_on_size_error: Optional[list[Statement]] = None
 
 
 @dataclass
@@ -297,16 +344,78 @@ class Tallying(Node):
 
 
 @dataclass
+class ReplacingClause(Node):
+  # REPLACING mode pattern BY replacement; mode: ALL, LEADING, FIRST
+  # ou CHARACTERS (pattern None)
+  mode: str
+  pattern: Optional[Expr]
+  replacement: Expr
+
+
+@dataclass
 class Inspect(Node):
-  # Por enquanto só INSPECT ... TALLYING
+  # INSPECT target [TALLYING ...] [REPLACING ...]
   target: Expr
-  tallying: list[Tallying]
+  tallying: list[Tallying] = field(default_factory=list)
+  replacing: list[ReplacingClause] = field(default_factory=list)
+
+
+@dataclass
+class Delimiter(Node):
+  # DELIMITED BY [ALL] value
+  value: Expr
+  all: bool = False
+
+
+@dataclass
+class UnstringInto(Node):
+  target: Ref
+  count: Optional[Ref] = None      # COUNT IN
+  delimiter: Optional[Ref] = None  # DELIMITER IN
+
+
+@dataclass
+class Unstring(Node):
+  source: Expr
+  delimiters: list[Delimiter]       # alternativas (OR)
+  into: list[UnstringInto]
+  tallying: Optional[Ref] = None
+  pointer: Optional[Ref] = None
+  on_overflow: Optional[list[Statement]] = None
+  not_on_overflow: Optional[list[Statement]] = None
+
+
+@dataclass
+class StringPart(Node):
+  # Um ou mais valores com o mesmo DELIMITED BY (None = SIZE)
+  values: list[Expr]
+  delimiter: Optional[Expr] = None
+
+
+@dataclass
+class StringStmt(Node):
+  parts: list[StringPart]
+  target: Ref
+  pointer: Optional[Ref] = None
+  on_overflow: Optional[list[Statement]] = None
+  not_on_overflow: Optional[list[Statement]] = None
+
+
+@dataclass
+class Set(Node):
+  # SET a b TO TRUE|FALSE  -> flag True/False
+  # SET a TO valor         -> mode "TO", value
+  # SET a UP|DOWN BY valor -> mode "UP"/"DOWN", value
+  targets: list[Ref]
+  mode: str = "TO"
+  value: Optional[Expr] = None
+  flag: Optional[bool] = None
 
 
 @dataclass
 class Call(Node):
   program: Expr
-  using: list[Ref] = field(default_factory=list)
+  using: list[Expr] = field(default_factory=list)
 
 
 @dataclass
@@ -326,14 +435,19 @@ class Continue(Node):
 
 @dataclass
 class Exit(Node):
-  # EXIT (parágrafo vazio) ou EXIT PROGRAM
+  # EXIT (parágrafo vazio), EXIT PROGRAM, EXIT PERFORM [CYCLE],
+  # EXIT PARAGRAPH ou EXIT SECTION
   program: bool = False
+  perform: bool = False
+  cycle: bool = False
+  paragraph: bool = False
+  section: bool = False
 
 
 Statement = Union[Display, Accept, Move, Add, Subtract, Compute, If,
                   Evaluate, Perform, GoTo, Open, Close, Read, Write,
                   Initialize, Inspect, Call, StopRun, Goback, Continue,
-                  Exit]
+                  Exit, Multiply, Divide, Set, Unstring, StringStmt]
 
 
 # ---------------------------------------------------------------------
@@ -354,6 +468,13 @@ class Section(Node):
 
 
 @dataclass
+class ConditionName(Node):
+  # 88 nome VALUE a [THRU b], c ...  -> pares (inicio, fim ou None)
+  name: str
+  values: list[tuple[Expr, Optional[Expr]]]
+
+
+@dataclass
 class DataItem(Node):
   # level: 1-49 ou 77. name None = FILLER.
   # picture: texto da PIC como escrito ("9(05)V99"), None em grupos.
@@ -366,7 +487,9 @@ class DataItem(Node):
   usage: str = "DISPLAY"
   value: Optional[Expr] = None
   occurs: Optional[int] = None
+  redefines: Optional[str] = None
   children: list[DataItem] = field(default_factory=list)
+  conditions: list[ConditionName] = field(default_factory=list)
 
 
 @dataclass

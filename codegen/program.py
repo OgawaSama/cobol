@@ -22,7 +22,8 @@ from semantics import AnnotatedProgram, DataItemInfo
 from semantics.symbols import (ALPHANUMERIC, GROUP, NUMERIC, NUMERIC_EDITED)
 
 from .context import Context, c_string
-from .expressions import figurative_constant, numeric_literal
+from .expressions import (FIGURATIVE_CONSTANTS, figurative_constant,
+                          numeric_literal)
 from .registry import emit_statements
 
 CATEGORY_CONSTANTS = {
@@ -43,6 +44,14 @@ def proc_c_name(name: str, is_section: bool) -> str:
 def area_buffer(area: str) -> str:
   # "file:ARQ-X" -> "mem_file_ARQ_X"
   return "mem_" + c_suffix(area)
+
+
+def in_redefines(item: DataItemInfo) -> bool:
+  while item is not None:
+    if item.redefines is not None:
+      return True
+    item = item.parent
+  return False
 
 
 class ProgramBuilder:
@@ -110,6 +119,9 @@ class ProgramBuilder:
   def initial_statement(self, item: DataItemInfo, target: str) -> str:
     value = item.initial_value
     if isinstance(value, ast.Figurative):
+      if value.all and value.name not in FIGURATIVE_CONSTANTS:
+        # VALUE ALL "-": repete o padrão
+        return f"cob_move_all(&{self.ctx.literal(value.name)}, {target});"
       return f"cob_move_fig({figurative_constant(value)}, {target});"
     if isinstance(value, ast.Literal):
       if value.kind == "numeric":
@@ -126,6 +138,8 @@ class ProgramBuilder:
       for item in self.annotated.all_items:
         if item.external or item.area == "linkage" or item.is_group:
           continue
+        if in_redefines(item):
+          continue          # compartilha a área do item redefinido
         counts = self.occurs_counts(item)
         if not counts:
           ctx.emit(self.initial_statement(item, "&" + item.c_name))
@@ -163,9 +177,13 @@ class ProgramBuilder:
                        f"(void) {{"):
           ctx.emit("sec_begin: ;")
           for paragraph in section.paragraphs:
+            ctx.paragraph = paragraph.name
             if paragraph.name:
               ctx.emit(f"{proc_c_name(paragraph.name, False)}: ;")
             emit_statements(ctx, paragraph.statements)
+            if paragraph.name:
+              ctx.emit(f"{proc_c_name(paragraph.name, False)}_exit: ;")
+          ctx.emit("sec_exit: ;")
         ctx.emit()
     else:
       for paragraph in self.program.paragraphs:
@@ -176,7 +194,10 @@ class ProgramBuilder:
         with ctx.block(f"static void {proc_c_name(name, False)}(void) {{"):
           ctx.emit("sec_begin: ;")
           ctx.emit(f"{proc_c_name(name, False)}: ;")
+          ctx.paragraph = paragraph.name
           emit_statements(ctx, paragraph.statements)
+          ctx.emit(f"{proc_c_name(name, False)}_exit: ;")
+          ctx.emit("sec_exit: ;")
         ctx.emit()
     ctx.section = None
 

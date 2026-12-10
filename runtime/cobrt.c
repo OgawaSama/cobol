@@ -12,6 +12,8 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
 static int g_decimal_comma = 0;
 
@@ -196,6 +198,10 @@ cob_num cob_pow(cob_num a, cob_num b) {
 }
 
 int cob_store(cob_num v, cob_field *dst) {
+  return cob_store_opt(v, dst, 0);
+}
+
+int cob_store_opt(cob_num v, cob_field *dst, int flags) {
   if (v.error) return 1;
   if (dst->category == COB_NUMERIC_EDITED) {
     cob_edit(v, dst);
@@ -206,8 +212,17 @@ int cob_store(cob_num v, cob_field *dst) {
   }
 
   cob_int value = rescale(v, dst->scale);
+  if ((flags & COB_STORE_ROUNDED) && v.scale > dst->scale) {
+    /* meio para longe de zero: olha o primeiro digito descartado */
+    cob_int divisor = pow10_int(v.scale - dst->scale);
+    cob_int rest = v.value % divisor;
+    if (rest < 0) rest = -rest;
+    if (rest * 2 >= divisor) value += v.value < 0 ? -1 : 1;
+  }
   int negative = value < 0;
   if (negative) value = -value;
+  if ((flags & COB_STORE_SIZE_ERROR) && value >= pow10_int(dst->digits))
+    return 1;                            /* SIZE ERROR: nao altera o destino */
   value %= pow10_int(dst->digits);       /* trunca digitos altos */
 
   for (size_t i = dst->size; i-- > 0;) {
@@ -247,14 +262,7 @@ void cob_edit(cob_num v, cob_field *dst) {
   char separator = g_decimal_comma ? '.' : ',';
   int decimal_seen = 0;
   int integer_digits = dst->digits - dst->scale;
-  int first_significant = -1;
-  for (int i = 0; i < integer_digits; i++) {
-    if (digits[i] != '0') {
-      first_significant = i;
-      break;
-    }
-  }
-  int seen_integer = first_significant >= 0;
+  int seen_integer = 0;   /* ja saiu um digito significativo? */
   int integer_index = 0;
   int fraction_index = integer_digits;
 
@@ -315,8 +323,9 @@ void cob_edit(cob_num v, cob_field *dst) {
           decimal_seen = 1;
           dst->data[out++] = point;
         } else if (c == separator) {
-          if (seen_integer)
-            dst->data[out++] = separator;
+          /* separador antes do primeiro digito significativo vira branco */
+          dst->data[out++] = seen_integer ? separator
+                                          : (strchr(mask, '*') ? '*' : ' ');
         } else {
           dst->data[out++] = c;
         }
@@ -461,21 +470,36 @@ int cob_is_alphabetic(const cob_field *f) {
 /* ------------------------------------------------------------------ */
 
 void cob_display_field(const cob_field *f) {
-  if (f->category == COB_NUMERIC && f->is_signed && f->size > 0) {
-    /* Sinal na frente, digitos sem overpunch */
+  if (f->category != COB_NUMERIC || f->size == 0) {
+    /* Demais categorias: os bytes como estao */
+    fwrite(f->data, 1, f->size, stdout);
+    return;
+  }
+  /* Numerico: sinal na frente (so se tiver sinal), digitos sem
+   * overpunch e, com escala, o ponto (ou virgula) decimal, como o
+   * GnuCOBOL: PIC S9(3)V99 com -12,5 mostra -012.50 */
+  char digits[64];
+  size_t size = f->size < sizeof digits ? f->size : sizeof digits;
+  if (f->is_signed) {
     cob_num n = cob_num_from_field(f);
-    fputc(n.value < 0 ? '-' : '+', stdout);
     cob_int value = n.value < 0 ? -n.value : n.value;
-    char digits[64];
-    for (size_t i = f->size; i-- > 0;) {
+    for (size_t i = size; i-- > 0;) {
       digits[i] = (char)('0' + (int)(value % 10));
       value /= 10;
     }
-    fwrite(digits, 1, f->size, stdout);
-    return;
+    fputc(n.value < 0 ? '-' : '+', stdout);
+  } else {
+    memcpy(digits, f->data, size);
   }
-  /* Demais categorias: os bytes como estao */
-  fwrite(f->data, 1, f->size, stdout);
+  size_t integer = size;
+  if (f->scale > 0) integer = size > (size_t)f->scale ? size - (size_t)f->scale : 0;
+  if (f->scale > 0) {
+    fwrite(digits, 1, integer, stdout);
+    fputc(g_decimal_comma ? ',' : '.', stdout);
+    fwrite(digits + integer, 1, size - integer, stdout);
+  } else {
+    fwrite(digits, 1, size, stdout);
+  }
 }
 
 void cob_display_newline(void) { fputc('\n', stdout); }
@@ -501,13 +525,19 @@ void cob_accept(cob_field *dst) {
 /* arquivos, INSPECT, REVERSE                                         */
 /* ------------------------------------------------------------------ */
 
-void cob_open(cob_file *f, int mode) {
+static void open_file(cob_file *f, int mode, int fatal) {
   if (f->is_open && f->fp) {
     fclose(f->fp);
     f->fp = NULL;
     f->is_open = 0;
   }
   const char *open_mode;
+  /* EXTEND e I-O exigem arquivo existente (como o GnuCOBOL: status 35) */
+  if ((mode == COB_OPEN_EXTEND || mode == COB_OPEN_IO) &&
+      access(f->path, F_OK) != 0) {
+    f->fp = NULL;
+    goto open_failed;
+  }
   switch (mode) {
     case COB_OPEN_INPUT:  open_mode = "r"; break;
     case COB_OPEN_OUTPUT: open_mode = "w"; break;
@@ -518,10 +548,11 @@ void cob_open(cob_file *f, int mode) {
   }
   f->fp = fopen(f->path, open_mode);
   if (!f->fp) {
+open_failed:
     if (f->status) {
       cob_field status = COB_LIT("35");
       cob_move(&status, f->status);
-    } else {
+    } else if (fatal) {
       cob_runtime_error("cannot open file '%s' (assigned to '%s')",
                         f->name, f->path);
     }
@@ -536,6 +567,12 @@ void cob_open(cob_file *f, int mode) {
     cob_move(&status, f->status);
   }
 }
+
+void cob_open(cob_file *f, int mode) { open_file(f, mode, 1); }
+
+/* Como o GnuCOBOL, num OPEN com varios arquivos so a falha do ultimo
+ * (sem FILE STATUS) aborta; os anteriores seguem em silencio. */
+void cob_open_nofail(cob_file *f, int mode) { open_file(f, mode, 0); }
 
 void cob_close(cob_file *f) {
   if (f->is_open && f->fp) {
@@ -643,6 +680,234 @@ cob_field cob_func_reverse(const cob_field *src) {
   for (size_t i = 0; i < src->size; i++)
     reverse_buffer[i] = src->data[src->size - 1 - i];
   return result;
+}
+
+void cob_move_all(const cob_field *pattern, cob_field *dst) {
+  if (!pattern || pattern->size == 0) {
+    cob_move_fig(COB_FIG_SPACE, dst);
+    return;
+  }
+  for (size_t i = 0; i < dst->size; i++)
+    dst->data[i] = pattern->data[i % pattern->size];
+}
+
+void cob_inspect_replace(cob_field *target, int mode,
+                         const cob_field *pattern,
+                         const cob_field *replacement) {
+  if (!target || !replacement || replacement->size == 0)
+    cob_runtime_error("invalid INSPECT REPLACING operands");
+  if (mode == COB_REPLACE_CHARACTERS) {
+    for (size_t i = 0; i < target->size; i++)
+      target->data[i] = replacement->data[0];
+    return;
+  }
+  if (!pattern || pattern->size == 0) return;
+  size_t length = pattern->size < replacement->size ? pattern->size
+                                                    : replacement->size;
+  for (size_t i = 0; i + pattern->size <= target->size;) {
+    if (memcmp(target->data + i, pattern->data, pattern->size) == 0) {
+      memcpy(target->data + i, replacement->data, length);
+      i += pattern->size;
+      if (mode == COB_REPLACE_FIRST) return;
+    } else {
+      if (mode == COB_REPLACE_LEADING) return;
+      i++;
+    }
+  }
+}
+
+/* Procura o delimitador mais a esquerda a partir de start; devolve a
+ * posicao (ou size se nao ha) e o delimitador achado em *found. */
+static size_t find_delimiter(const cob_field *source, size_t start,
+                             int delim_count, const cob_delim *delims,
+                             const cob_delim **found) {
+  for (size_t i = start; i < source->size; i++) {
+    for (int d = 0; d < delim_count; d++) {
+      const cob_field *value = delims[d].value;
+      if (value->size && i + value->size <= source->size &&
+          memcmp(source->data + i, value->data, value->size) == 0) {
+        *found = &delims[d];
+        return i;
+      }
+    }
+  }
+  *found = NULL;
+  return source->size;
+}
+
+int cob_unstring(const cob_field *source, int delim_count,
+                 const cob_delim *delims, int target_count,
+                 cob_field **targets, cob_field **counts,
+                 cob_field **delimiters, cob_field *tallying,
+                 cob_field *pointer) {
+  size_t position = 0;
+  if (pointer) position = (size_t)cob_num_to_int(cob_num_from_field(pointer)) - 1;
+  if (position > source->size) return 1;
+  int overflow = 0, filled = 0;
+
+  for (int t = 0; t < target_count; t++) {
+    if (position >= source->size) break;
+    const cob_delim *found;
+    size_t end = find_delimiter(source, position, delim_count, delims, &found);
+    cob_field piece = {source->data + position, end - position, COB_ALNUM,
+                       0, 0, 0, NULL};
+    cob_move(&piece, targets[t]);
+    if (counts && counts[t])
+      cob_move_num(COB_NUM((cob_int)piece.size, 0), counts[t]);
+    if (delimiters && delimiters[t]) {
+      if (found) cob_move(found->value, delimiters[t]);
+      else cob_move_fig(COB_FIG_SPACE, delimiters[t]);
+    }
+    filled++;
+    if (!found) { position = source->size; continue; }
+    position = end + found->value->size;
+    if (found->all) {
+      /* delimitadores repetidos contam como um so */
+      for (int again = 1; again;) {
+        again = 0;
+        for (int d = 0; d < delim_count; d++) {
+          const cob_field *value = delims[d].value;
+          if (value->size && position + value->size <= source->size &&
+              memcmp(source->data + position, value->data, value->size) == 0) {
+            position += value->size;
+            again = 1;
+            break;
+          }
+        }
+      }
+    }
+  }
+  if (position < source->size) overflow = 1;
+  if (tallying)
+    cob_store(cob_add(cob_num_from_field(tallying), COB_NUM(filled, 0)),
+              tallying);
+  if (pointer) cob_move_num(COB_NUM((cob_int)position + 1, 0), pointer);
+  return overflow;
+}
+
+int cob_string(int part_count, const cob_string_part *parts,
+               cob_field *target, cob_field *pointer) {
+  size_t position = 0;
+  if (pointer) position = (size_t)cob_num_to_int(cob_num_from_field(pointer)) - 1;
+  if (position >= target->size) return 1;
+  int overflow = 0;
+
+  for (int p = 0; p < part_count && !overflow; p++) {
+    const cob_field *value = parts[p].value;
+    size_t length = value->size;
+    const cob_field *delimiter = parts[p].delimiter;
+    if (delimiter && delimiter->size) {
+      for (size_t i = 0; i + delimiter->size <= value->size; i++) {
+        if (memcmp(value->data + i, delimiter->data, delimiter->size) == 0) {
+          length = i;
+          break;
+        }
+      }
+    }
+    size_t room = target->size - position;
+    if (length > room) {
+      length = room;
+      overflow = 1;
+    }
+    memcpy(target->data + position, value->data, length);
+    position += length;
+  }
+  if (pointer) cob_move_num(COB_NUM((cob_int)position + 1, 0), pointer);
+  return overflow;
+}
+
+void cob_accept_special(int kind, cob_field *dst) {
+  time_t now = time(NULL);
+  struct tm tm;
+  localtime_r(&now, &tm);
+  char text[32];
+  switch (kind) {
+    case COB_ACCEPT_DATE:
+      snprintf(text, sizeof text, "%02d%02d%02d", tm.tm_year % 100,
+               tm.tm_mon + 1, tm.tm_mday);
+      break;
+    case COB_ACCEPT_DATE_YYYYMMDD:
+      snprintf(text, sizeof text, "%04d%02d%02d", tm.tm_year + 1900,
+               tm.tm_mon + 1, tm.tm_mday);
+      break;
+    case COB_ACCEPT_DAY:
+      snprintf(text, sizeof text, "%02d%03d", tm.tm_year % 100,
+               tm.tm_yday + 1);
+      break;
+    case COB_ACCEPT_DAY_YYYYDDD:
+      snprintf(text, sizeof text, "%04d%03d", tm.tm_year + 1900,
+               tm.tm_yday + 1);
+      break;
+    case COB_ACCEPT_DAY_OF_WEEK:
+      /* 1 = segunda ... 7 = domingo */
+      snprintf(text, sizeof text, "%d", tm.tm_wday == 0 ? 7 : tm.tm_wday);
+      break;
+    default:   /* HHMMSScc */
+      snprintf(text, sizeof text, "%02d%02d%02d00", tm.tm_hour, tm.tm_min,
+               tm.tm_sec);
+      break;
+  }
+  cob_field source = {(uint8_t *)text, strlen(text), COB_ALNUM, 0, 0, 0, NULL};
+  cob_move(&source, dst);
+}
+
+/* ---- funcoes intrinsecas numericas ---------------------------------- */
+
+static cob_int floor_div(cob_int a, cob_int b) {
+  cob_int q = a / b;
+  if ((a % b != 0) && ((a < 0) != (b < 0))) q--;
+  return q;
+}
+
+cob_num cob_func_mod(cob_num a, cob_num b) {
+  int scale = a.scale > b.scale ? a.scale : b.scale;
+  cob_int av = rescale(a, scale), bv = rescale(b, scale);
+  cob_num r = COB_NUM(0, scale);
+  if (a.error || b.error || bv == 0) { r.error = 1; return r; }
+  r.value = av - bv * floor_div(av, bv);
+  return r;
+}
+
+cob_num cob_func_rem(cob_num a, cob_num b) {
+  int scale = a.scale > b.scale ? a.scale : b.scale;
+  cob_int av = rescale(a, scale), bv = rescale(b, scale);
+  cob_num r = COB_NUM(0, scale);
+  if (a.error || b.error || bv == 0) { r.error = 1; return r; }
+  r.value = av - bv * (av / bv);
+  return r;
+}
+
+cob_num cob_func_integer(cob_num a) {
+  cob_num r = COB_NUM(floor_div(a.value, pow10_int(a.scale)), 0);
+  r.error = a.error;
+  return r;
+}
+
+cob_num cob_func_abs(cob_num a) {
+  if (a.value < 0) a.value = -a.value;
+  return a;
+}
+
+cob_num cob_func_ord(const cob_field *f) {
+  return COB_NUM(f->size ? (cob_int)f->data[0] + 1 : 0, 0);
+}
+
+cob_num cob_func_length(const cob_field *f) {
+  return COB_NUM((cob_int)f->size, 0);
+}
+
+cob_num cob_func_integer_of_date(cob_num date) {
+  cob_int value = cob_num_to_int(date);
+  long long y = (long long)(value / 10000);
+  long long m = (long long)(value / 100 % 100);
+  long long d = (long long)(value % 100);
+  /* dias desde 1970-01-01 (algoritmo days_from_civil) + 134775 */
+  y -= m <= 2;
+  long long era = (y >= 0 ? y : y - 399) / 400;
+  long long yoe = y - era * 400;
+  long long doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+  long long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  return COB_NUM(era * 146097 + doe - 719468 + 134775, 0);
 }
 
 /* ------------------------------------------------------------------ */

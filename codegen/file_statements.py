@@ -50,14 +50,17 @@ def emit_open(ctx, node: ast.Open):
     "I-O": "COB_OPEN_IO",
     "IO": "COB_OPEN_IO",
   }
-  for item in node.files:
+  for index, item in enumerate(node.files):
     info = ctx.annotated.files.get(item.name.upper())
     if info is None:
       raise ctx.error(f"arquivo '{item.name}' sem SELECT/FD", node)
     mode = modes.get(item.mode.upper())
     if mode is None:
       raise ctx.error(f"modo OPEN '{item.mode}' não suportado", node)
-    ctx.emit(f"cob_open(&{info.c_name}, {mode});")
+    # Como o GnuCOBOL, só a falha do último arquivo aborta
+    last = index == len(node.files) - 1
+    function = "cob_open" if last else "cob_open_nofail"
+    ctx.emit(f"{function}(&{info.c_name}, {mode});")
 
 
 @handles(ast.Close)
@@ -110,6 +113,11 @@ def emit_write(ctx, node: ast.Write):
   ctx.emit(f"cob_write(&{info.c_name}, &{info.c_name}_RECORD);")
 
 
+REPLACE_MODES = {"ALL": "COB_REPLACE_ALL", "LEADING": "COB_REPLACE_LEADING",
+                 "FIRST": "COB_REPLACE_FIRST",
+                 "CHARACTERS": "COB_REPLACE_CHARACTERS"}
+
+
 @handles(ast.Inspect)
 def emit_inspect(ctx, node: ast.Inspect):
   target = field_ptr(ctx, node.target)
@@ -125,3 +133,71 @@ def emit_inspect(ctx, node: ast.Inspect):
       raise ctx.error("INSPECT precisa de padrão", node)
     pattern = inspect_pattern_field(ctx, item.pattern)
     ctx.emit(f"cob_inspect_tally({target}, {mode}, {pattern}, {counter});")
+  for clause in node.replacing:
+    pattern = ("NULL" if clause.pattern is None
+               else inspect_pattern_field(ctx, clause.pattern))
+    replacement = inspect_pattern_field(ctx, clause.replacement)
+    ctx.emit(f"cob_inspect_replace({target}, {REPLACE_MODES[clause.mode]}, "
+             f"{pattern}, {replacement});")
+
+
+def text_value(ctx, expr):
+  # Operando de texto (campo, literal ou figurativa de um caractere)
+  return inspect_pattern_field(ctx, expr)
+
+
+def emit_overflow(ctx, node, flag: str):
+  # Trata ON OVERFLOW / NOT ON OVERFLOW depois de UNSTRING/STRING
+  if node.on_overflow is None and node.not_on_overflow is None:
+    ctx.emit(f"(void){flag};")
+    return
+  ctx.emit(f"if ({flag}) {{")
+  ctx.level += 1
+  emit_statements(ctx, node.on_overflow or [])
+  ctx.level -= 1
+  if node.not_on_overflow is not None:
+    ctx.emit("} else {")
+    ctx.level += 1
+    emit_statements(ctx, node.not_on_overflow)
+    ctx.level -= 1
+  ctx.emit("}")
+
+
+@handles(ast.Unstring)
+def emit_unstring(ctx, node: ast.Unstring):
+  with ctx.block("{"):
+    delimiters = ", ".join(
+      f"{{{text_value(ctx, d.value)}, {int(d.all)}}}"
+      for d in node.delimiters)
+    ctx.emit(f"const cob_delim delims[] = {{{delimiters}}};")
+    targets = ", ".join(field_ptr(ctx, i.target) for i in node.into)
+    counts = ", ".join(field_ptr(ctx, i.count) if i.count else "NULL"
+                       for i in node.into)
+    delimiter_fields = ", ".join(
+      field_ptr(ctx, i.delimiter) if i.delimiter else "NULL"
+      for i in node.into)
+    ctx.emit(f"cob_field *targets[] = {{{targets}}};")
+    ctx.emit(f"cob_field *counts[] = {{{counts}}};")
+    ctx.emit(f"cob_field *delimiter_fields[] = {{{delimiter_fields}}};")
+    tallying = field_ptr(ctx, node.tallying) if node.tallying else "NULL"
+    pointer = field_ptr(ctx, node.pointer) if node.pointer else "NULL"
+    ctx.emit(f"int overflow = cob_unstring({text_value(ctx, node.source)}, "
+             f"{len(node.delimiters)}, delims, {len(node.into)}, targets, "
+             f"counts, delimiter_fields, {tallying}, {pointer});")
+    emit_overflow(ctx, node, "overflow")
+
+
+@handles(ast.StringStmt)
+def emit_string(ctx, node: ast.StringStmt):
+  with ctx.block("{"):
+    parts = []
+    for part in node.parts:
+      delimiter = ("NULL" if part.delimiter is None
+                   else text_value(ctx, part.delimiter))
+      for value in part.values:
+        parts.append(f"{{{text_value(ctx, value)}, {delimiter}}}")
+    ctx.emit(f"const cob_string_part parts[] = {{{', '.join(parts)}}};")
+    pointer = field_ptr(ctx, node.pointer) if node.pointer else "NULL"
+    ctx.emit(f"int overflow = cob_string({len(parts)}, parts, "
+             f"{field_ptr(ctx, node.target)}, {pointer});")
+    emit_overflow(ctx, node, "overflow")

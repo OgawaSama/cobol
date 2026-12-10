@@ -38,13 +38,38 @@ def figurative_constant(node: ast.Figurative) -> str:
 # Campos
 # ---------------------------------------------------------------------
 
+# Funções numéricas: nome -> (função C, tipos dos argumentos)
+NUMERIC_FUNCTIONS = {
+  "MOD": ("cob_func_mod", "nn"), "REM": ("cob_func_rem", "nn"),
+  "INTEGER": ("cob_func_integer", "n"), "ABS": ("cob_func_abs", "n"),
+  "ORD": ("cob_func_ord", "f"), "LENGTH": ("cob_func_length", "f"),
+  "INTEGER-OF-DATE": ("cob_func_integer_of_date", "n"),
+}
+
+
+def is_numeric_function(expr: ast.Expr) -> bool:
+  return isinstance(expr, ast.FunctionCall) and \
+    expr.name in NUMERIC_FUNCTIONS
+
+
+def function_num(ctx: Context, call: ast.FunctionCall) -> str:
+  function, kinds = NUMERIC_FUNCTIONS[call.name]
+  if len(call.args) != len(kinds):
+    raise ctx.error(f"FUNCTION {call.name} espera {len(kinds)} "
+                    f"argumento(s)", call)
+  args = [num_expr(ctx, arg) if kind == "n" else field_ptr(ctx, arg)
+          for arg, kind in zip(call.args, kinds)]
+  return f"{function}({', '.join(args)})"
+
+
 def is_field_like(expr: ast.Expr) -> bool:
   # Operando que existe na memória como cob_field
   if isinstance(expr, ast.Ref):
     return True
   if isinstance(expr, ast.Literal):
     return expr.kind == "alphanumeric"
-  return isinstance(expr, ast.FunctionCall)
+  return isinstance(expr, ast.FunctionCall) and \
+    not is_numeric_function(expr)
 
 
 def field_ptr(ctx: Context, expr: ast.Expr) -> str:
@@ -120,7 +145,8 @@ def numeric_literal(ctx: Context, literal: ast.Literal) -> str:
 def is_numeric_expr(expr: ast.Expr) -> bool:
   # Valor que só faz sentido como número (não existe como cob_field)
   return isinstance(expr, (ast.BinOp, ast.UnaryOp, ast.LengthOf)) or (
-    isinstance(expr, ast.Literal) and expr.kind == "numeric")
+    isinstance(expr, ast.Literal) and expr.kind == "numeric") or \
+    is_numeric_function(expr)
 
 
 def num_expr(ctx: Context, expr: ast.Expr) -> str:
@@ -131,6 +157,8 @@ def num_expr(ctx: Context, expr: ast.Expr) -> str:
     return f"cob_num_from_field({field_ptr(ctx, expr)})"
   if isinstance(expr, ast.Ref):
     return f"cob_num_from_field({field_ptr(ctx, expr)})"
+  if is_numeric_function(expr):
+    return function_num(ctx, expr)
   if isinstance(expr, ast.Figurative):
     if expr.name == "ZERO":
       return "COB_NUM(0, 0)"
@@ -176,7 +204,37 @@ def cond_expr(ctx: Context, cond: ast.Condition) -> str:
     return f"(!{text})" if cond.negated else text
   if isinstance(cond, ast.Relation):
     return relation_expr(ctx, cond)
+  if isinstance(cond, ast.NameCondition):
+    return condition_name_expr(ctx, cond)
   raise ctx.error(f"condição {type(cond).__name__} não suportada", cond)
+
+
+def compare_item(ctx: Context, item: DataItemInfo, value: ast.Expr) -> str:
+  # Resultado (-1/0/1) de comparar o item com um valor literal/figurativo
+  pointer = "&" + item.c_name
+  if isinstance(value, ast.Figurative):
+    return f"cob_cmp_fig({pointer}, {figurative_constant(value)})"
+  if isinstance(value, ast.Literal) and value.kind == "numeric":
+    return f"cob_cmp_num({pointer}, {num_expr(ctx, value)})"
+  return f"cob_cmp({pointer}, {field_ptr(ctx, value)})"
+
+
+def condition_name_expr(ctx: Context, cond: ast.NameCondition) -> str:
+  # IF NOME-DE-CONDICAO: o item pai tem um dos valores do nível 88
+  info = ctx.annotated.conditions.get(cond.ref.name.upper())
+  if info is None:
+    raise ctx.error(f"'{cond.ref.name}' não é um nome de condição", cond)
+  if info.item.occurs_strides:
+    raise ctx.error("nome de condição dentro de OCCURS não suportado",
+                    cond)
+  tests = []
+  for start, end in info.values:
+    if end is None:
+      tests.append(f"({compare_item(ctx, info.item, start)} == 0)")
+    else:
+      tests.append(f"({compare_item(ctx, info.item, start)} >= 0 && "
+                   f"{compare_item(ctx, info.item, end)} <= 0)")
+  return "(" + " || ".join(tests) + ")"
 
 
 def relation_expr(ctx: Context, rel: ast.Relation) -> str:

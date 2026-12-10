@@ -10,7 +10,7 @@ from parser import ast
 
 from .picture import PictureError, parse_picture
 from .symbols import (ALPHANUMERIC, GROUP, NUMERIC, AnnotatedProgram,
-                      DataItemInfo, FileInfo, SemanticError)
+                      ConditionInfo, DataItemInfo, FileInfo, SemanticError)
 
 
 def c_identifier(prefix: str, name: str) -> str:
@@ -49,16 +49,27 @@ class Layout:
       initial_value=item.value, line=item.line,
       c_name=self.unique_c_name("F_", item.name))
     self.register(info)
+    for condition in item.conditions:
+      self.register_condition(condition, info)
 
     if item.children:
       # Grupo: o tamanho é a soma dos filhos (cada um com todas as
-      # suas ocorrências).
+      # suas ocorrências). Filho com REDEFINES começa no mesmo offset do
+      # irmão redefinido e não avança o offset.
       child_offset = offset
+      end = offset
       for child in item.children:
-        child_info = self.build_item(child, area, child_offset, info)
+        if child.redefines:
+          target = self.find_redefined(info.children, child)
+          child_info = self.build_item(child, area, target.offset, info)
+          child_info.redefines = target
+          end = max(end, child_info.offset + child_info.total_size)
+        else:
+          child_info = self.build_item(child, area, child_offset, info)
+          child_offset += child_info.total_size
+          end = max(end, child_offset)
         info.children.append(child_info)
-        child_offset += child_info.total_size
-      info.size = child_offset - offset
+      info.size = end - offset
     elif item.picture is not None:
       try:
         pic = parse_picture(item.picture, self.program.decimal_comma)
@@ -75,6 +86,24 @@ class Layout:
         f"item {item.name or 'FILLER'} sem PIC e sem filhos", item.line)
 
     return info
+
+  def find_redefined(self, siblings: list[DataItemInfo],
+                     item: ast.DataItem) -> DataItemInfo:
+    for sibling in reversed(siblings):
+      if sibling.name == item.redefines.upper():
+        return sibling
+    raise SemanticError(
+      f"REDEFINES {item.redefines}: item não encontrado no mesmo nível",
+      item.line)
+
+  def register_condition(self, condition: ast.ConditionName,
+                         item: DataItemInfo) -> None:
+    name = condition.name.upper()
+    if name in self.annotated.conditions:
+      raise SemanticError(f"condição '{condition.name}' duplicada",
+                          condition.line)
+    self.annotated.conditions[name] = ConditionInfo(
+      name, item, condition.values, condition.line)
 
   # -------------------------------------------------------------------
 
@@ -93,12 +122,20 @@ class Layout:
 
   def build_area(self, items: list[ast.DataItem], area: str) -> list:
     offset = 0
+    end = 0
     roots = []
     for item in items:
-      info = self.build_root(item, area, offset)
+      if item.redefines:
+        target = self.find_redefined(roots, item)
+        info = self.build_root(item, area, target.offset)
+        info.redefines = target
+        end = max(end, info.offset + info.total_size)
+      else:
+        info = self.build_root(item, area, offset)
+        offset += info.total_size
+        end = max(end, offset)
       roots.append(info)
-      offset += info.total_size
-    self.annotated.area_sizes[area] = offset
+    self.annotated.area_sizes[area] = end
     self.annotated.roots += roots
     return roots
 

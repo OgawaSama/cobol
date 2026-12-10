@@ -2,3 +2,6 @@
 	path = exemplos
 	url = https://github.com/ebasso/cobol-exemplos.git
 	branch = master
+[submodule "third_party/codigo_fonte_cobol"]
+	path = third_party/codigo_fonte_cobol
+	url = https://github.com/Coboldicas/codigo_fonte_cobol

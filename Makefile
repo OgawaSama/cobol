@@ -8,7 +8,7 @@ BUILD   := build
 
 PROGRAMS := $(filter-out test_programs/CAD0002A.cbl test_programs/MAIN0002.cbl,$(wildcard test_programs/*.cbl))
 PROGRAMS += test_programs/MAIN0002.cbl
-SUPPORT  := $(foreach f,$(wildcard test_programs/support/*.c),-l $(f))
+SUPPORT  := -l third_party/codigo_fonte_cobol/PROGDATA.cbl
 
 .PHONY: all runtime golden test programs clean
 

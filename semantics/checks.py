@@ -9,7 +9,7 @@ def _line(node, default=0):
 
 
 def check_ref(annotated: AnnotatedProgram, ref: ast.Ref) -> None:
-  item = resolve(annotated, ref.name, ref.line)
+  item = resolve(annotated, ref.name, ref.line, ref.qualifiers)
   strides = item.occurs_strides
   count = len(strides)
   if len(ref.subscripts) != count:
@@ -30,7 +30,8 @@ def check_expr(annotated: AnnotatedProgram, expr) -> None:
   if isinstance(expr, ast.Ref):
     check_ref(annotated, expr)
   elif isinstance(expr, ast.LengthOf):
-    resolve(annotated, expr.target.name, expr.target.line)
+    resolve(annotated, expr.target.name, expr.target.line,
+            expr.target.qualifiers)
   elif isinstance(expr, ast.FunctionCall):
     for arg in expr.args:
       check_expr(annotated, arg)
@@ -52,6 +53,12 @@ def check_condition(annotated: AnnotatedProgram, condition) -> None:
     check_expr(annotated, condition.right)
   elif isinstance(condition, ast.ClassCondition):
     check_expr(annotated, condition.subject)
+  elif isinstance(condition, ast.NameCondition):
+    name = condition.ref.name.upper()
+    if name not in annotated.conditions:
+      # nome comum usado como condição: tem de ser um item declarado
+      raise SemanticError(f"'{condition.ref.name}' não é um nome de "
+                          f"condição (nível 88)", condition.line)
 
 
 def check_procedures(annotated: AnnotatedProgram) -> None:
@@ -71,6 +78,12 @@ def _check_statements(annotated: AnnotatedProgram, statements,
   program = annotated.ast
   for node in statements:
     line = _line(node)
+    # blocos aninhados de ON SIZE ERROR / ON OVERFLOW
+    for attr in ("on_size_error", "not_on_size_error", "on_overflow",
+                 "not_on_overflow"):
+      block = getattr(node, attr, None)
+      if block:
+        _check_statements(annotated, block, section_name, owner_paragraph)
     if isinstance(node, (ast.Move, ast.Add, ast.Subtract, ast.Compute,
                          ast.Initialize, ast.Accept, ast.Display)):
       if isinstance(node, ast.Move):
@@ -152,7 +165,47 @@ def _check_statements(annotated: AnnotatedProgram, statements,
     elif isinstance(node, ast.Call):
       check_expr(annotated, node.program)
       for arg in node.using:
-        check_ref(annotated, arg)
+        check_expr(annotated, arg)
+    elif isinstance(node, ast.Multiply):
+      check_expr(annotated, node.factor)
+      for operand in node.targets:
+        check_expr(annotated, operand)
+      for ref in node.giving:
+        check_ref(annotated, ref)
+    elif isinstance(node, ast.Divide):
+      check_expr(annotated, node.divisor)
+      if node.dividend is not None:
+        check_expr(annotated, node.dividend)
+      for ref in node.targets + node.giving:
+        check_ref(annotated, ref)
+      if node.remainder is not None:
+        check_ref(annotated, node.remainder)
+    elif isinstance(node, ast.Set):
+      for ref in node.targets:
+        if ref.name.upper() not in annotated.conditions:
+          check_ref(annotated, ref)
+      if node.value is not None:
+        check_expr(annotated, node.value)
+    elif isinstance(node, ast.Unstring):
+      check_expr(annotated, node.source)
+      for delimiter in node.delimiters:
+        check_expr(annotated, delimiter.value)
+      for into in node.into:
+        for ref in (into.target, into.count, into.delimiter):
+          if ref is not None:
+            check_ref(annotated, ref)
+      for ref in (node.tallying, node.pointer):
+        if ref is not None:
+          check_ref(annotated, ref)
+    elif isinstance(node, ast.StringStmt):
+      for part in node.parts:
+        for value in part.values:
+          check_expr(annotated, value)
+        if part.delimiter is not None:
+          check_expr(annotated, part.delimiter)
+      check_ref(annotated, node.target)
+      if node.pointer is not None:
+        check_ref(annotated, node.pointer)
     elif isinstance(node, ast.Open):
       for opened in node.files:
         if opened.name not in annotated.files:
@@ -186,6 +239,10 @@ def _check_statements(annotated: AnnotatedProgram, statements,
         check_ref(annotated, tally.counter)
         if tally.pattern:
           check_expr(annotated, tally.pattern)
+      for clause in node.replacing:
+        if clause.pattern is not None:
+          check_expr(annotated, clause.pattern)
+        check_expr(annotated, clause.replacement)
 
 
 def check(annotated: AnnotatedProgram) -> None:

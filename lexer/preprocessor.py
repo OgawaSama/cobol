@@ -56,7 +56,7 @@ def _join_continuation(lines: list[SourceLine], number: int, area: str,
       f"continuação sem linha anterior em \"{raw}\"", number, 7)
 
   rest = area.lstrip()
-  if rest[:1] in ("'", '"'):
+  if rest[:1] in ("'", '"') and _open_literal(previous.text):
     # Continuação de literal: o literal aberto vai até a coluna 72 e
     # continua logo depois da aspa da linha de continuação.
     previous.text = previous.text.ljust(
@@ -64,3 +64,21 @@ def _join_continuation(lines: list[SourceLine], number: int, area: str,
   else:
     # Continuação de palavra: cola direto, sem espaço
     previous.text = previous.text.rstrip() + rest
+
+
+def _open_literal(text: str) -> bool:
+  # A linha anterior termina dentro de um literal ainda não fechado?
+  quote = None
+  index = 0
+  while index < len(text):
+    char = text[index]
+    if quote is None:
+      if char in ("'", '"'):
+        quote = char
+    elif char == quote:
+      if text[index + 1:index + 2] == quote:
+        index += 1          # aspa dobrada: continua dentro do literal
+      else:
+        quote = None
+    index += 1
+  return quote is not None

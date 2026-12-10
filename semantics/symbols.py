@@ -56,6 +56,7 @@ class DataItemInfo:
   initial_value: Optional[ast.Expr] = None   # VALUE, se houver
   c_name: str = ""               # identificador C único do cob_field
   external: bool = False         # True = declarado no runtime (RETURN-CODE)
+  redefines: Optional[DataItemInfo] = None  # item cuja área este reaproveita
   line: int = 0
 
   @property
@@ -71,6 +72,15 @@ class DataItemInfo:
     return (f"DataItemInfo({self.name!r}, level={self.level}, "
             f"area={self.area!r}, offset={self.offset}, size={self.size}, "
             f"category={self.category})")
+
+
+@dataclass(eq=False)
+class ConditionInfo:
+  # Nome de condição (nível 88): vale quando "item" tem um dos valores
+  name: str
+  item: DataItemInfo             # o item de dados ao qual a condição pertence
+  values: list                   # pares (inicio, fim ou None) de ast.Expr
+  line: int = 0
 
 
 @dataclass(eq=False)
@@ -100,6 +110,7 @@ class AnnotatedProgram:
   all_items: list[DataItemInfo] = field(default_factory=list)  # em ordem
   roots: list[DataItemInfo] = field(default_factory=list)      # 01 e 77
   files: dict[str, FileInfo] = field(default_factory=dict)
+  conditions: dict[str, ConditionInfo] = field(default_factory=dict)
   area_sizes: dict[str, int] = field(default_factory=dict)
   using: list[str] = field(default_factory=list)  # nomes na LINKAGE
   # Procedimento

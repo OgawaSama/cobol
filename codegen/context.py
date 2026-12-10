@@ -44,6 +44,8 @@ class Context:
     self.section: ast.Section | None = None
     self.is_subprogram = bool(annotated.using)
     self.temp_counter = 0
+    self.paragraph: str | None = None   # parágrafo em emissão (EXIT PARAGRAPH)
+    self.loops: list[str] = []          # PERFORM em linha: label do CYCLE
 
   def temp(self, prefix: str) -> str:
     # Nome C único para variáveis locais geradas (ex.: laço TIMES)
@@ -85,7 +87,7 @@ class Context:
   # --- símbolos -------------------------------------------------------
 
   def resolve(self, ref: ast.Ref) -> DataItemInfo:
-    return resolve(self.annotated, ref.name, ref.line)
+    return resolve(self.annotated, ref.name, ref.line, ref.qualifiers)
 
   def error(self, message: str, node=None) -> CodegenError:
     return CodegenError(message, getattr(node, "line", 0))
